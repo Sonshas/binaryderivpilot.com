@@ -19,7 +19,45 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const SWEEP_BATCH = 100
 const USER_BATCH = 10
 
+const OVERDUE_ALERT_AFTER_SECONDS = 60
+
+/** Records a system issue when any real trade is still open more than 60s past its expiry. */
+async function checkOverdueTrades(admin: SupabaseClient): Promise<number> {
+  try {
+    const rows = await runDirect(
+      (sql) => sql<{ id: string; overdue_s: number }[]>`
+        select id, extract(epoch from now() - expires_at)::int as overdue_s
+          from public.trades
+         where account_mode = 'real'
+           and is_simulated = false
+           and status = 'open'
+           and expires_at < now() - make_interval(secs => ${OVERDUE_ALERT_AFTER_SECONDS})
+         order by expires_at asc
+         limit 20
+      `,
+      2_000,
+    )
+    if (rows.length) {
+      console.error(
+        'overdue real trades',
+        JSON.stringify(rows.map((row) => ({ id: row.id, overdue_s: row.overdue_s }))),
+      )
+      await logEdgeError(
+        admin,
+        'trading',
+        'settle.overdue',
+        `Real trades still open more than ${OVERDUE_ALERT_AFTER_SECONDS}s after expiry (oldest ${rows[0]!.id}, ${rows[0]!.overdue_s}s overdue)`,
+      )
+    }
+    return rows.length
+  } catch (err) {
+    console.error('overdue.check', err instanceof Error ? err.message : 'error')
+    return 0
+  }
+}
+
 async function loadDueTrades(input: {
+  admin?: SupabaseClient
   limit: number
   userId?: string
   tradeId?: string | null
@@ -57,6 +95,7 @@ async function loadDueTrades(input: {
       'settle.load.direct',
       err instanceof Error ? err.message : 'error',
     )
+    if (input.admin) await logEdgeError(input.admin, 'trading', 'settle.load', err)
     // Skip hung PostgREST — return empty so settle can no-op instead of 500.
     return []
   }
@@ -120,10 +159,12 @@ Deno.serve(async (req) => {
     }
 
     try {
-      const data = await loadDueTrades({ limit: SWEEP_BATCH })
+      const data = await loadDueTrades({ limit: SWEEP_BATCH, admin })
       const results = await settleTrades(admin, data)
       if (results.length) console.log('sweep', JSON.stringify(results))
-      return json({ mode: 'sweep', processed: results.length, results })
+      // Monitoring: a real trade still open 60s past its expiry means settlement is not keeping up.
+      const overdue = results.length ? await checkOverdueTrades(admin) : 0
+      return json({ mode: 'sweep', processed: results.length, overdue, results })
     } catch (error) {
       await logEdgeError(admin, 'trading', 'real-trade-settle.sweep_load', error)
       return json({ error: 'load failed' }, 500)

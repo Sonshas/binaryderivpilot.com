@@ -408,9 +408,13 @@ export async function settleOpenTrade(
       },
     });
     if (error) {
-      await logEdgeError(admin, "trading", "settle_real_trade", error, {
-        code: error.code,
-      });
+      await logEdgeError(
+        admin,
+        "trading",
+        "settle_real_trade",
+        { message: `trade ${trade.id}: ${error.message}`, code: error.code },
+        { code: error.code },
+      );
       return { tradeId: trade.id, result: "error", error: error.message };
     }
     return { tradeId: trade.id, result: "settled", outcome };
@@ -427,9 +431,13 @@ export async function settleOpenTrade(
       },
     });
     if (error) {
-      await logEdgeError(admin, "trading", "refund_real_trade", error, {
-        code: error.code,
-      });
+      await logEdgeError(
+        admin,
+        "trading",
+        "refund_real_trade",
+        { message: `trade ${trade.id}: ${error.message}`, code: error.code },
+        { code: error.code },
+      );
       return { tradeId: trade.id, result: "error", error: error.message };
     }
     return { tradeId: trade.id, result: "refunded" };
@@ -520,9 +528,13 @@ async function settleTickTrade(
       },
     });
     if (error) {
-      await logEdgeError(admin, "trading", "settle_real_trade.ticks", error, {
-        code: error.code,
-      });
+      await logEdgeError(
+        admin,
+        "trading",
+        "settle_real_trade.ticks",
+        { message: `trade ${trade.id}: ${error.message}`, code: error.code },
+        { code: error.code },
+      );
       return { tradeId: trade.id, result: "error", error: error.message };
     }
     return { tradeId: trade.id, result: "settled", outcome };
@@ -539,9 +551,13 @@ async function settleTickTrade(
       },
     });
     if (error) {
-      await logEdgeError(admin, "trading", "refund_real_trade.ticks", error, {
-        code: error.code,
-      });
+      await logEdgeError(
+        admin,
+        "trading",
+        "refund_real_trade.ticks",
+        { message: `trade ${trade.id}: ${error.message}`, code: error.code },
+        { code: error.code },
+      );
       return { tradeId: trade.id, result: "error", error: error.message };
     }
     return { tradeId: trade.id, result: "refunded" };
@@ -568,25 +584,45 @@ export async function settleTrades(
   } catch (err) {
     await logEdgeError(admin, "trading", "deriv.connect", err);
   }
-  const results: SettleResult[] = [];
-  try {
-    for (const trade of trades) {
-      results.push(
-        await Promise.race([
-          settleOpenTrade(admin, session, trade),
-          new Promise<SettleResult>((resolve) =>
-            setTimeout(
-              () =>
-                resolve({
-                  tradeId: trade.id,
-                  result: "waiting",
-                }),
-              12_000,
-            ),
+  // Settle in parallel (small pool) so one slow tick lookup never delays the others. Each trade is
+  // still settled by settle_real_trade, which locks the trade row and ignores an already-settled one.
+  const results: SettleResult[] = new Array(trades.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < trades.length) {
+      const index = next++;
+      const trade = trades[index]!;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        results[index] = await Promise.race([
+          settleOpenTrade(admin, session, trade).catch(
+            (err): SettleResult => ({
+              tradeId: trade.id,
+              result: "error",
+              error: String(err),
+            }),
           ),
-        ]),
-      );
+          new Promise<SettleResult>((resolve) => {
+            timer = setTimeout(
+              () => resolve({ tradeId: trade.id, result: "waiting" }),
+              12_000,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (results[index]?.result === "error") {
+        await logEdgeError(admin, "trading", "settle.trade_error", {
+          message: `trade ${trade.id}: ${(results[index] as { error: string }).error}`,
+        });
+      }
     }
+  };
+  try {
+    await Promise.all(
+      Array.from({ length: Math.min(8, trades.length) }, () => worker()),
+    );
   } finally {
     session?.close();
   }

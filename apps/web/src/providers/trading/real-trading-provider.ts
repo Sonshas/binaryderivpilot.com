@@ -18,6 +18,7 @@ import {
   localBooksActive,
 } from "@/lib/real-books";
 import { realTradingService, type RealTradeRow } from "@/services/real-trading";
+import { createSettlementWatcher } from "@/lib/settlement-watcher";
 import type {
   AccountMode,
   ContractOption,
@@ -38,12 +39,6 @@ import { realAccountShort } from "@/lib/branding";
 function realTradingPaused(): string {
   return `${realAccountShort()} trading is paused right now.`;
 }
-
-const SETTLE_FIRST_DELAY_MS = 1_500;
-const SETTLE_RETRY_MS = 3_000;
-const SETTLE_SLOW_RETRY_MS = 15_000;
-const SETTLE_FAST_WINDOW_MS = 2 * 60_000;
-const SETTLE_GIVE_UP_MS = 11 * 60_000;
 
 function unavailableQuote(message: string, stake: number): ContractQuote {
   return {
@@ -209,54 +204,27 @@ async function fetchRealTrades(
   };
 }
 
-const watched = new Map<string, ReturnType<typeof setTimeout>>();
+const settlementWatcher = createSettlementWatcher({
+  settle: (tradeId) => realTradingService.settle(tradeId),
+  onSettled: () => notifyRealWalletChanged(),
+});
+
+if (typeof window !== "undefined") {
+  // Coming back to the tab or reconnecting: settle anything that expired meanwhile right away.
+  const kick = () => settlementWatcher.kick();
+  window.addEventListener("online", kick);
+  window.addEventListener("focus", kick);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") kick();
+  });
+}
 
 export function watchRealTradeSettlement(
   trade: Pick<Trade, "id" | "status" | "expiresAt">,
 ): void {
-  if (
-    trade.status !== "open" ||
-    !trade.expiresAt ||
-    watched.has(trade.id) ||
-    typeof window === "undefined"
-  )
-    return;
-  const expiryMs = new Date(trade.expiresAt).getTime();
-  if (!Number.isFinite(expiryMs)) return;
-
-  const attempt = async () => {
-    const overdue = Date.now() - expiryMs;
-    const result = await realTradingService.settle(trade.id);
-    const row = result.ok ? result.data[0] : undefined;
-    if (row && row.status !== "open") {
-      watched.delete(trade.id);
-      notifyRealWalletChanged();
-      return;
-    }
-    if (overdue > SETTLE_GIVE_UP_MS) {
-      watched.delete(trade.id);
-      return;
-    }
-    watched.set(
-      trade.id,
-      setTimeout(
-        attempt,
-        overdue < SETTLE_FAST_WINDOW_MS
-          ? SETTLE_RETRY_MS
-          : SETTLE_SLOW_RETRY_MS,
-      ),
-    );
-  };
-
-  watched.set(
-    trade.id,
-    setTimeout(
-      attempt,
-      Math.max(0, expiryMs - Date.now()) + SETTLE_FIRST_DELAY_MS,
-    ),
-  );
+  if (typeof window === "undefined") return;
+  settlementWatcher.watch(trade);
 }
-
 export function isRealTradeSymbol(symbol: string): boolean {
   return (REAL_TRADE_SYMBOLS as readonly string[]).includes(symbol);
 }
