@@ -7118,3 +7118,11 @@ end $$;
 -- Late-created table: service_role access (applied live with this migration)
 grant select, insert, update, delete on table public.prompt_sends to service_role;
 notify pgrst, 'reload schema';
+
+-- from: 20261216153800_deposit_request_id_unique.sql
+-- One M-Pesa prompt per deliberate press of the pay button: the request id is stored on the deposit and is unique per user.
+create unique index if not exists deposits_request_id_uidx
+  on public.deposits (user_id, (details ->> 'request_id'))
+  where details ? 'request_id';
+
+notify pgrst, 'reload schema';

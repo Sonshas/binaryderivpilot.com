@@ -78,7 +78,23 @@ describe('depositService provider selection', () => {
     expect(calls.find((c) => c.method === 'POST' && c.name === 'mpesa-deposit')?.body).toEqual({
       amount_kes: 1600,
       phone: '254712345678',
+      request_id: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
     })
+  })
+
+  it('sends one prompt per press: a double click shares one request and a new press gets a new id', async () => {
+    responses.set('POST mpesa-deposit', pending)
+    const [first, second] = await Promise.all([
+      depositService.startDeposit('daraja', 1600, '254712345678'),
+      depositService.startDeposit('daraja', 1600, '254712345678'),
+    ])
+    expect(second).toBe(first)
+    const sends = () => calls.filter((c) => c.method === 'POST' && c.name === 'mpesa-deposit')
+    expect(sends()).toHaveLength(1)
+    await depositService.startDeposit('daraja', 1600, '254712345678')
+    expect(sends()).toHaveLength(2)
+    const ids = sends().map((c) => (c.body as { request_id: string }).request_id)
+    expect(new Set(ids).size).toBe(2)
   })
 
   it('falls back to Phone Mart Communication paybill defaults when Edge config probes fail', async () => {

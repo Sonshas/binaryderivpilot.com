@@ -13,6 +13,7 @@ import {
   callFailDeposit,
   claimPromptSend,
   countRecentPendingDeposits,
+  findDepositByRequestId,
   insertPendingDeposit,
   PROMPT_LIMIT_MESSAGE,
   readRealWallet,
@@ -38,6 +39,28 @@ import {
   type DarajaDepositRow,
 } from "../_shared/daraja-server.ts";
 import { stkInitiationMessage } from "../_shared/stk-user-message.ts";
+import { parseRequestId, REQUEST_ID_MESSAGE } from "../_shared/request-id.ts";
+
+/** Answer a repeated press of the same pay button without sending another prompt. */
+function existingDepositResponse(row: Record<string, unknown>): Response {
+  const status = String(row.status ?? "PENDING").toUpperCase();
+  const details = (row.details ?? {}) as Record<string, unknown>;
+  if (status === "FAILED" || status === "CANCELLED") {
+    return json(
+      {
+        error: stkInitiationMessage(String(details.failure_reason ?? "")),
+        deposit_id: row.id,
+        status,
+      },
+      422,
+    );
+  }
+  return json({
+    ...publicDeposit(row as unknown as DarajaDepositRow),
+    status,
+    message: "STK already sent for this request",
+  });
+}
 
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT_MAX_PENDING = 2;
@@ -138,6 +161,12 @@ Deno.serve(async (req) => {
     return json({ error: "Invalid request." }, 400);
   }
 
+  // A prompt goes out only for a deliberate press of the pay button (one fresh id per press).
+  const requestId = parseRequestId(body.request_id);
+  if (!requestId) return json({ error: REQUEST_ID_MESSAGE }, 400);
+  const already = await findDepositByRequestId(user.id, requestId);
+  if (already) return existingDepositResponse(already);
+
   const amount = validateAmountKes(body.amount_kes, cfg);
   if (!amount.ok) return json({ error: amount.error }, 400);
   const msisdn = normalizeKenyanPhone(String(body.phone ?? ""));
@@ -192,6 +221,7 @@ Deno.serve(async (req) => {
           phone_masked: maskPhone(msisdn),
           paybill: cfg.shortcode,
           account_reference: reference,
+          request_id: requestId,
           initiated_at: new Date().toISOString(),
         },
       });
@@ -199,6 +229,12 @@ Deno.serve(async (req) => {
     } catch (error) {
       const code = error instanceof Error ? error.message : "insert";
       if (/prompt_rate_limit/i.test(code)) {
+        return json({ error: PROMPT_LIMIT_MESSAGE }, 429);
+      }
+      if (/deposits_request_id_uidx/i.test(code)) {
+        // The same button press arrived twice at once: answer with the first deposit, send nothing.
+        const first = await findDepositByRequestId(user.id, requestId);
+        if (first) return existingDepositResponse(first);
         return json({ error: PROMPT_LIMIT_MESSAGE }, 429);
       }
       if (!/23505|duplicate/i.test(code)) {

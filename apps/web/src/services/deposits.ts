@@ -3,6 +3,7 @@ import { hydratePayMode } from '@/lib/pay-mode'
 import { parseMegapayConfig } from '@/domain/megapay'
 import { raceWithTimeout } from '@/lib/abort-timeout'
 import { getSupabase } from '@/lib/supabase'
+import { newRequestId, singleFlight } from '@/lib/request-id'
 import { readSavedHostFees } from '@/services/admin-fees'
 import { edgeErrorMessage } from '@/services/system-issues'
 import {
@@ -121,14 +122,34 @@ export const depositService = {
     return fallback
   },
 
-  async startDeposit(_provider: DepositProvider, amountKes: number, phone: string): Promise<Result<DepositState>> {
+  /** One prompt per press: a double click while a send is in flight shares the first send. */
+  startDeposit(_provider: DepositProvider, amountKes: number, phone: string): Promise<Result<DepositState>> {
+    return singleFlight(startInflight, `${amountKes}:${phone}`, () => sendDepositPrompt(amountKes, phone))
+  },
+
+  async checkStatus(_provider: DepositProvider, depositId: string): Promise<Result<DepositState>> {
+    const client = getSupabase()
+    if (!client) return { ok: false, error: UNAVAILABLE }
+    const { data, error } = await client.functions.invoke<Record<string, unknown>>(DARAJA_FUNCTIONS.status, {
+      method: 'POST',
+      body: { deposit_id: depositId },
+    })
+    if (error || !data) return { ok: false, error: await errorMessage(error) }
+    return { ok: true, data: mapState(data) }
+  },
+}
+
+const startInflight = new Map<string, Promise<Result<DepositState>>>()
+
+async function sendDepositPrompt(amountKes: number, phone: string): Promise<Result<DepositState>> {
+  {
     const client = getSupabase()
     if (!client) return { ok: false, error: UNAVAILABLE }
     try {
       const { data, error } = await raceWithTimeout(
         client.functions.invoke<Record<string, unknown>>(DARAJA_FUNCTIONS.start, {
           method: 'POST',
-          body: { amount_kes: amountKes, phone },
+          body: { amount_kes: amountKes, phone, request_id: newRequestId() },
         }),
         START_BUDGET_MS,
         CONFIG_BUSY,
@@ -157,16 +178,5 @@ export const depositService = {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : CONFIG_BUSY }
     }
-  },
-
-  async checkStatus(_provider: DepositProvider, depositId: string): Promise<Result<DepositState>> {
-    const client = getSupabase()
-    if (!client) return { ok: false, error: UNAVAILABLE }
-    const { data, error } = await client.functions.invoke<Record<string, unknown>>(DARAJA_FUNCTIONS.status, {
-      method: 'POST',
-      body: { deposit_id: depositId },
-    })
-    if (error || !data) return { ok: false, error: await errorMessage(error) }
-    return { ok: true, data: mapState(data) }
-  },
+  }
 }

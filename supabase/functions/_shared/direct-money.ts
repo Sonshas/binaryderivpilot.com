@@ -296,6 +296,25 @@ export async function insertPendingDeposit(input: {
   return rowOut(row, ["created_at"]);
 }
 
+/** The deposit already created for this button press, if any (so a repeat never sends a second prompt). */
+export async function findDepositByRequestId(
+  userId: string,
+  requestId: string,
+): Promise<Row | null> {
+  const rows = await runDirect(
+    (sql) => sql<Row[]>`
+      select id, user_id, amount, currency, status, provider, provider_reference, details, created_at
+        from public.deposits
+       where user_id = ${userId}::uuid
+         and details ->> 'request_id' = ${requestId}
+       limit 1
+    `,
+    4000,
+  );
+  const row = rows[0];
+  return row ? rowOut(row, ["created_at"]) : null;
+}
+
 export async function storeDarajaCheckout(
   depositId: string,
   checkoutId: string,

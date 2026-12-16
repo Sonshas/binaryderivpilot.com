@@ -1,4 +1,5 @@
 import { getSupabase } from '@/lib/supabase'
+import { newRequestId, singleFlight } from '@/lib/request-id'
 import { edgeErrorMessage } from '@/services/system-issues'
 
 const FUNCTION = 'scanner-stk'
@@ -9,6 +10,8 @@ export type ScannerStkStatus = 'PENDING' | 'COMPLETED' | 'FAILED' | 'CANCELLED'
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 
+type StartResult = Result<{ checkoutRequestId: string; amountKes: number }>
+
 async function authedClient() {
   const client = getSupabase()
   if (!client) return null
@@ -17,22 +20,29 @@ async function authedClient() {
   return client
 }
 
+const startInflight = new Map<string, Promise<StartResult>>()
+
+async function sendServicePrompt(amountKes: number, phone: string, kind: ExternalStkKind): Promise<StartResult> {
+  const client = await authedClient()
+  if (!client) return { ok: false, error: UNAVAILABLE }
+  const { data, error } = await client.functions.invoke<Record<string, unknown>>(FUNCTION, {
+    method: 'POST',
+    body: { action: 'start', amount_kes: amountKes, phone, kind, request_id: newRequestId() },
+  })
+  if (error || !data || typeof data.checkout_request_id !== 'string') {
+    return { ok: false, error: await edgeErrorMessage(error, UNAVAILABLE, { area: 'payments', operation: 'scanner-stk.start' }) }
+  }
+  const sent = Number(data.amount_kes)
+  return {
+    ok: true,
+    data: { checkoutRequestId: data.checkout_request_id, amountKes: Number.isFinite(sent) ? sent : amountKes },
+  }
+}
+
 export const scannerStkService = {
-  async start(
-    amountKes: number,
-    phone: string,
-    kind: ExternalStkKind = 'scanner',
-  ): Promise<Result<{ checkoutRequestId: string; amountKes: number }>> {
-    const client = await authedClient()
-    if (!client) return { ok: false, error: UNAVAILABLE }
-    const { data, error } = await client.functions.invoke<Record<string, unknown>>(FUNCTION, {
-      method: 'POST',
-      body: { action: 'start', amount_kes: amountKes, phone, kind },
-    })
-    if (error || !data || typeof data.checkout_request_id !== 'string') {
-      return { ok: false, error: await edgeErrorMessage(error, UNAVAILABLE, { area: 'payments', operation: 'scanner-stk.start' }) }
-    }
-    return { ok: true, data: { checkoutRequestId: data.checkout_request_id, amountKes: Number(data.amount_kes) } }
+  /** One prompt per press: a double click while a send is in flight shares the first send. */
+  start(amountKes: number, phone: string, kind: ExternalStkKind = 'scanner'): Promise<StartResult> {
+    return singleFlight(startInflight, `${kind}:${amountKes}:${phone}`, () => sendServicePrompt(amountKes, phone, kind))
   },
 
   async status(checkoutRequestId: string): Promise<Result<{ status: ScannerStkStatus; failureReason: string | null }>> {

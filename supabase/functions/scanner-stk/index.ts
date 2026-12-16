@@ -33,6 +33,7 @@ import {
   type DarajaDepositRow,
 } from "../_shared/daraja-server.ts";
 import { stkInitiationMessage } from "../_shared/stk-user-message.ts";
+import { parseRequestId, REQUEST_ID_MESSAGE } from "../_shared/request-id.ts";
 import {
   feeKesPerUsd,
   serviceKind,
@@ -135,6 +136,43 @@ Deno.serve(async (req) => {
     return json({ error: "Request a prompt before one is sent." }, 400);
   }
 
+  // A prompt goes out only for a deliberate press of the pay button (one fresh id per press).
+  const requestId = parseRequestId(body.request_id);
+  if (!requestId) return json({ error: REQUEST_ID_MESSAGE }, 400);
+  const { data: previous } = await admin
+    .from("deposits")
+    .select("id, status, provider_reference, checkout_request_id, details")
+    .eq("user_id", user.id)
+    .eq("details->>request_id", requestId)
+    .maybeSingle();
+  if (previous) {
+    const prior = String(previous.status ?? "PENDING").toUpperCase();
+    const checkoutPrior =
+      previous.checkout_request_id ?? previous.provider_reference ?? null;
+    if (prior === "FAILED" || prior === "CANCELLED" || !checkoutPrior) {
+      return json(
+        {
+          error: stkInitiationMessage(
+            String(
+              (previous.details as Record<string, unknown> | null)
+                ?.failure_reason ?? "",
+            ),
+          ),
+        },
+        422,
+      );
+    }
+    return json({
+      status: prior,
+      checkout_request_id: checkoutPrior,
+      deposit_id: previous.id,
+      amount_kes: (previous.details as Record<string, unknown> | null)
+        ?.amount_kes,
+      provider: DARAJA_PROVIDER,
+      message: "STK already sent for this request",
+    });
+  }
+
   const allowed = await claimPromptSend(user.id);
   if (!allowed) return json({ error: PROMPT_LIMIT_MESSAGE }, 429);
 
@@ -214,13 +252,20 @@ Deno.serve(async (req) => {
           phone_masked: maskPhone(msisdn),
           paybill: cfg.shortcode,
           account_reference: reference,
+          request_id: requestId,
           initiated_at: new Date().toISOString(),
         },
       })
       .select(DARAJA_DEPOSIT_COLUMNS)
       .single();
     if (data) deposit = data as DarajaDepositRow;
-    else if (error?.code !== "23505") {
+    else if (
+      error?.code === "23505" &&
+      /deposits_request_id_uidx/.test(error.message ?? "")
+    ) {
+      // The same press arrived twice at once: send nothing for the second copy.
+      return json({ error: PROMPT_LIMIT_MESSAGE }, 429);
+    } else if (error?.code !== "23505") {
       await logEdgeError(admin, "deposits", "scanner-stk.insert", error, {
         code: error?.code,
         userId: user.id,
