@@ -60,6 +60,7 @@ $noJwt = @(
   'admin-withdrawals',
   'platform-settings',
   'login-phone',
+  'megapay-deposit',
   'system-issues'
 )
 foreach ($name in $toDeploy) {

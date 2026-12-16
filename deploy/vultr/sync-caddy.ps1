@@ -21,7 +21,9 @@ if ($ServerIp.Contains(':')) {
   $scpHost = $sshTarget
 }
 Write-Host '==> Uploading Caddyfile (requires root on server)' -ForegroundColor Cyan
-scp @sshOpts $Caddyfile "root@${scpHost}:/tmp/Caddyfile.new"
+# Always target root@IP — do not nest the deploy user into the host.
+$rootHost = if ($ServerIp.Contains(':')) { "root@[$ServerIp]" } else { "root@$ServerIp" }
+scp @sshOpts $Caddyfile "${rootHost}:/tmp/Caddyfile.new"
 if ($LASTEXITCODE -ne 0) { throw 'scp failed' }
 $remote = @(
   'set -e',
