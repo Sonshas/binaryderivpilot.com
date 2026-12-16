@@ -4,6 +4,8 @@ import edgeFee from "../../../../supabase/functions/_shared/admin-hidden-fee.ts?
 import { addRecordedKes, neutralReceivedNote, withCustomerPayment, withNetAmounts, withPaidAmountAndNetBalance } from "@/domain/admin-hidden-fee";
 import { usdToKes } from "@/domain/withdrawals";
 import {
+  CHARGE_RATE_PER_SHARE,
+  EARNINGS_ADMINS,
   canSeeHiddenShare,
   carvedHiddenDeposits,
   dateKeyInEarningsPeriod,
@@ -36,6 +38,15 @@ import {
 } from "@/domain/admin-earnings";
 
 describe("splitDepositEarnings", () => {
+  it("has exactly two earning admins, each at 50% with a 5% charge on their own share", () => {
+    expect(EARNINGS_ADMINS.map((admin) => admin.email)).toEqual([
+      "sonshasopunga@gmail.com",
+      "rulieeykenya@gmail.com",
+    ]);
+    expect(EARNINGS_ADMINS.map((admin) => admin.visibleShareRate)).toEqual([0.5, 0.5]);
+    expect(CHARGE_RATE_PER_SHARE).toBe(0.05);
+  });
+
   it("keeps the edge hidden-fee module identical to the web module", () => {
     expect(edgeFee).toBe(webFee);
   });
