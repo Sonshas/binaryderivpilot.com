@@ -7515,33 +7515,3 @@ begin
   );
 end;
 $function$;
--- from: 20261217150000_real_trade_settle_sweep_5s.sql
--- Settlement safety net: sweep every 5 seconds instead of once a minute, and only call the edge
--- function when a real trade is actually due (open and past expiry / past its anchor tick).
--- Re-settling is harmless: settle_real_trade locks the trade row and ignores trades that are no longer open.
-select cron.schedule(
-  'real-trade-settle-sweep',
-  '5 seconds',
-  $cron$
-  select net.http_post(
-    url := 'https://iiydifwhpnkqbnkhvyuc.supabase.co/functions/v1/real-trade-settle',
-    headers := jsonb_build_object(
-      'Content-Type', 'application/json',
-      'x-sweep-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'real_trade_sweep_secret')
-    ),
-    body := '{"mode":"sweep"}'::jsonb,
-    timeout_milliseconds := 55000
-  )
-  where exists (
-    select 1 from public.trades
-     where account_mode = 'real'
-       and is_simulated = false
-       and status = 'open'
-       and (
-         expires_at <= now()
-         or (duration_ticks is not null and tick_anchor_epoch is not null
-             and tick_anchor_epoch <= extract(epoch from now())::bigint)
-       )
-  );
-  $cron$
-);
