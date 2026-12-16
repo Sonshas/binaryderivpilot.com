@@ -52,30 +52,28 @@ binaryderivpilot.com {
 		-Server
 	}
 
+	# MegaPay removed — acknowledge without forwarding to Supabase.
 	handle /api/megapay/webhook {
-		rewrite * /functions/v1/megapay-webhook
-		reverse_proxy https://zjxjfqencodctnijvtjz.supabase.co {
-			header_up Host zjxjfqencodctnijvtjz.supabase.co
-		}
+		respond 204
 	}
 
 	handle /api/mpesa/callback {
 		rewrite * /functions/v1/mpesa-callback
-		reverse_proxy https://zjxjfqencodctnijvtjz.supabase.co {
-			header_up Host zjxjfqencodctnijvtjz.supabase.co
+		reverse_proxy https://iiydifwhpnkqbnkhvyuc.supabase.co {
+			header_up Host iiydifwhpnkqbnkhvyuc.supabase.co
 		}
 	}
 
 	handle /api/mpesa/b2c/result {
 		rewrite * /functions/v1/mpesa-b2c-result
-		reverse_proxy https://zjxjfqencodctnijvtjz.supabase.co {
-			header_up Host zjxjfqencodctnijvtjz.supabase.co
+		reverse_proxy https://iiydifwhpnkqbnkhvyuc.supabase.co {
+			header_up Host iiydifwhpnkqbnkhvyuc.supabase.co
 		}
 	}
 	handle /api/mpesa/b2c/timeout {
 		rewrite * /functions/v1/mpesa-b2c-result?kind=timeout
-		reverse_proxy https://zjxjfqencodctnijvtjz.supabase.co {
-			header_up Host zjxjfqencodctnijvtjz.supabase.co
+		reverse_proxy https://iiydifwhpnkqbnkhvyuc.supabase.co {
+			header_up Host iiydifwhpnkqbnkhvyuc.supabase.co
 		}
 	}
 
