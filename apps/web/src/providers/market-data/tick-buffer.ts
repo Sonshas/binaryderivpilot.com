@@ -33,11 +33,18 @@ export function mergeTicks(existing: Tick[], incoming: Tick[], max = MAX_TICKS_P
 
 export function recordTicks(symbol: string, ticks: Tick[], now = Date.now()): void {
   if (!symbol || ticks.length === 0) return
+  let incomingLatest = -Infinity
+  for (const tick of ticks) {
+    if (tick.isSimulated || !Number.isFinite(tick.price) || !Number.isFinite(tick.timestamp)) continue
+    if (tick.timestamp > incomingLatest) incomingLatest = tick.timestamp
+  }
+  if (incomingLatest === -Infinity) return
   const prev = buffers.get(symbol) ?? []
   const next = mergeTicks(prev, ticks)
+  const storedLatest = next[next.length - 1]?.timestamp ?? -Infinity
+  // A repeated epoch is still a live quote. Older history must not refresh the clock.
+  if (incomingLatest >= storedLatest) receivedAt.set(symbol, now)
   if (next === prev) return
-  const prevLatest = prev[prev.length - 1]?.timestamp ?? -Infinity
-  if (next[next.length - 1]!.timestamp > prevLatest) receivedAt.set(symbol, now)
   buffers.set(symbol, next)
   notify(symbol)
 }

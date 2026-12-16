@@ -237,7 +237,7 @@ export function AdminWithdrawControls() {
                   <div className="space-y-2">
                     <Input
                       label={WITHDRAW_STEP_LABEL[step]}
-                      hint={step === 'verification' ? 'ID photos. Amount is an optional review fee.' : 'USD charged on the M-Pesa prompt'}
+                      hint="USD charged on the M-Pesa prompt"
                       type="number"
                       step="0.01"
                       value={String(amount)}

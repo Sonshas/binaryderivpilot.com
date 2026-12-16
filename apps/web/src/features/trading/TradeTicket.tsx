@@ -158,9 +158,16 @@ function DigitPicker({
   onChange: (digit: number) => void;
   disabled?: boolean;
 }) {
-  const [hoverDigit, setHoverDigit] = useState<number | null>(null);
-  // One blue ring only — follows pointer; falls back to the selected digit.
-  const ringDigit = hoverDigit ?? value;
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [pointerX, setPointerX] = useState<number | null>(null);
+
+  function updatePointer(event: React.PointerEvent<HTMLDivElement>) {
+    const row = rowRef.current;
+    if (!row) return;
+    const rect = row.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    setPointerX(Math.min(Math.max(event.clientX - rect.left, 0), rect.width));
+  }
 
   return (
     <div>
@@ -177,9 +184,12 @@ function DigitPicker({
       </div>
       <div
         className="relative"
-        data-ring-digit={ringDigit}
-        onPointerLeave={() => setHoverDigit(null)}
-        onMouseLeave={() => setHoverDigit(null)}
+        ref={rowRef}
+        data-pointer-ring={pointerX == null ? "0" : "1"}
+        data-pointer-x={pointerX == null ? "" : Math.round(pointerX)}
+        onPointerMove={updatePointer}
+        onPointerEnter={updatePointer}
+        onPointerLeave={() => setPointerX(null)}
       >
         <div className="grid grid-cols-10 gap-1" role="group" aria-label={label}>
           {DIGITS.map((digit) => (
@@ -188,35 +198,28 @@ function DigitPicker({
               type="button"
               aria-pressed={value === digit}
               disabled={disabled}
-              data-ring={ringDigit === digit ? "true" : "false"}
               className={cn(
                 "relative z-[1] h-8 rounded-full border font-mono text-sm transition-none disabled:cursor-not-allowed",
                 value === digit
                   ? "border-signal-light bg-signal-strong font-bold text-white"
                   : "border-line text-mist hover:text-paper disabled:opacity-50",
               )}
-              onPointerEnter={() => setHoverDigit(digit)}
-              onMouseEnter={() => setHoverDigit(digit)}
-              onFocus={() => setHoverDigit(digit)}
-              onBlur={() => setHoverDigit((current) => (current === digit ? null : current))}
               onClick={() => onChange(digit)}
             >
               {digit}
             </button>
           ))}
         </div>
-        <div
-          aria-hidden="true"
-          data-testid="digit-picker-pointer-ring"
-          data-digit={ringDigit}
-          className="pointer-events-none absolute inset-y-0 z-10 motion-safe:transition-[left] motion-safe:duration-150 motion-safe:ease-out"
-          style={{
-            left: `calc(${ringDigit} * ((100% - 2.25rem) / 10 + 0.25rem))`,
-            width: "calc((100% - 2.25rem) / 10)",
-          }}
-        >
-          <span className="absolute left-1/2 top-0 h-8 w-8 -translate-x-1/2 rounded-full border-[3px] border-signal-light shadow-[0_0_10px_rgba(96,165,250,0.55)]" />
-        </div>
+        {pointerX != null ? (
+          <div
+            aria-hidden="true"
+            data-testid="digit-picker-pointer-ring"
+            className="pointer-events-none absolute top-0 z-30 h-8 w-8 -translate-x-1/2"
+            style={{ left: pointerX }}
+          >
+            <span className="block h-8 w-8 rounded-full border-[3px] border-[#3b82f6] shadow-[0_0_0_2px_rgba(255,255,255,0.9),0_0_12px_rgba(59,130,246,0.9)]" />
+          </div>
+        ) : null}
       </div>
     </div>
   );

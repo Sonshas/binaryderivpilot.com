@@ -19,8 +19,9 @@ let client: SupabaseClient<Database> | null = null
  * Auth `/user` and hung Edge Function calls also need hard ceilings so the
  * trade shell does not sit on "Loading…" / "Checking your session".
  */
-/** Pause only after a slow/failed REST call — do not block the first minute of wallet fallback. */
+/** Pause only after a failed REST call. A slow-but-successful read must not freeze profile, wallet, or deposit loads. */
 let restPausedUntil = 0
+const REST_PAUSE_MS = 10_000
 let restProbeTimer: ReturnType<typeof setTimeout> | undefined
 
 function requestUrl(input: RequestInfo | URL): string {
@@ -38,16 +39,16 @@ function pausedRestResponse(): Response {
 
 function timeoutMsFor(url: string): number {
   if (url.includes('/rest/v1/')) return 2_500
-  if (url.includes('/auth/v1/user')) return 2_500
+  if (url.includes('/auth/v1/user')) return 8_000
   if (url.includes('/auth/v1/token?grant_type=refresh_token')) return 3_000
   // Allow slow GoTrue (often 10–16s when degraded) without aborting a valid grant.
   if (url.includes('/auth/v1/token?grant_type=password')) return 16_000
   // REAL place/settle must reach Deriv + Postgres; under 30s aborted valid tickets.
   if (url.includes('/functions/v1/real-trade')) return 35_000
   if (url.includes('/functions/v1/admin-dashboard')) return 35_000
-  if (url.includes('/functions/v1/admin-users')) return 35_000
-  // STK start talks to MegaPay/Daraja; cold Edge + upstream often exceeds the default 12s.
-  if (url.includes('/functions/v1/megapay-deposit') || url.includes('/functions/v1/mpesa-deposit')) return 25_000
+  if (url.includes('/functions/v1/admin-users')) return 50_000
+  // STK start talks to Daraja; cold Edge + upstream often exceeds the default 12s.
+  if (url.includes('/functions/v1/mpesa-deposit')) return 25_000
   if (url.includes('/functions/v1/login-phone')) return 8_000
   if (url.includes('/functions/v1/')) return 12_000
   if (url.includes('/auth/v1/')) return 8_000
@@ -83,10 +84,10 @@ function scheduleRestProbe() {
       signal: ctrl.signal,
     })
       .then((res) => {
-        restPausedUntil = res.status < 500 ? 0 : Date.now() + 60_000
+        restPausedUntil = res.status < 500 ? 0 : Date.now() + REST_PAUSE_MS
       })
       .catch(() => {
-        restPausedUntil = Date.now() + 60_000
+        restPausedUntil = Date.now() + REST_PAUSE_MS
       })
       .finally(() => {
         clearTimeout(timer)
@@ -106,19 +107,19 @@ export function dataApiFetch(input: RequestInfo | URL, init?: RequestInit): Prom
   const timeout = new AbortController()
   const timer = setTimeout(() => timeout.abort(), budget)
   const signal = mergeAbortSignals([init?.signal, timeout.signal])
-  const started = Date.now()
 
   return fetch(input, { ...init, signal })
     .then(
       (res) => {
-        if (url.includes('/rest/v1/') && Date.now() - started > 1_500) {
-          restPausedUntil = Date.now() + 60_000
+        if (url.includes('/rest/v1/') && res.status >= 500) {
+          restPausedUntil = Date.now() + REST_PAUSE_MS
+          scheduleRestProbe()
         }
         return res
       },
       (err: unknown) => {
         if (url.includes('/rest/v1/')) {
-          restPausedUntil = Date.now() + 60_000
+          restPausedUntil = Date.now() + REST_PAUSE_MS
           scheduleRestProbe()
         }
         throw err

@@ -112,7 +112,7 @@ function fakeExecutor(
       const settled = {
         ...trade,
         status: outcome,
-        exitDigit: outcome === "won" ? 2 : 1,
+        exitDigit: outcome === "won" ? 2 : 9,
         profitLoss: profit,
         resolvedAt: trade.createdAt,
       } as Trade;
@@ -143,7 +143,6 @@ function engineWith(
     ensureFeed: () => undefined,
     lastTickAt: patch.lastTickAt ?? (() => 1_700_000_000_000),
     newKey: () => `key-${Math.random().toString(36).slice(2, 10)}`,
-    maxRetries: 3,
   });
 }
 
@@ -400,10 +399,26 @@ describe.each(["DEMO", "REAL"] as const)(
       expect(own.placed.map((o) => o.stake)).toEqual([1, 2, 1]);
     });
 
-    it("stops when the balance cannot be read", async () => {
+    it("keeps running when the balance cannot be read", async () => {
       const { own, engine } = setup({ balance: null });
       engine.start(settingsFor(account), account, opts);
-      expect(await untilStopped(engine)).toMatch(/balance unavailable/);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(engine.getSnapshot().session?.status).toBe("running");
+      expect(engine.getSnapshot().session?.statusText).toMatch(/still running/);
+      expect(own.placed).toHaveLength(0);
+      engine.stop("test");
+    });
+
+    it("stops when the daily limit is reached", async () => {
+      const { own, engine } = setup({
+        reject: {
+          ok: false,
+          code: "REJECTED",
+          message: "Daily Real limit reached — trading resumes tomorrow.",
+        },
+      });
+      engine.start(settingsFor(account), account, opts);
+      expect(await untilStopped(engine)).toMatch(/Daily Real limit/);
       expect(own.placed).toHaveLength(0);
     });
 
@@ -412,19 +427,38 @@ describe.each(["DEMO", "REAL"] as const)(
         reject: {
           ok: false,
           code: "REJECTED",
+          message: "This contract cannot be placed right now.",
+        },
+      });
+      engine.start(settingsFor(account), account, opts);
+      expect(await untilStopped(engine)).toMatch(/cannot be placed/);
+    });
+
+    it("keeps running when the broker asks to try again", async () => {
+      const { own, engine } = setup({
+        reject: {
+          ok: false,
+          code: "REJECTED",
           message:
             "You already have 5 open Real trades. Wait for one to settle.",
         },
       });
       engine.start(settingsFor(account), account, opts);
-      expect(await untilStopped(engine)).toMatch(/5 open Real trades/);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(engine.getSnapshot().session?.status).toBe("running");
+      expect(engine.getSnapshot().session?.statusText).toMatch(/still running/);
+      expect(own.placed).toHaveLength(0);
+      engine.stop("test");
     });
 
-    it("stops when the live feed has stalled and places nothing", async () => {
-      const { own, engine } = setup({}, { lastTickAt: () => 0 });
+    it("keeps running when the live feed has stalled and places nothing", async () => {
+      const { own, engine } = setup({}, { lastTickAt: () => 1 });
       engine.start(settingsFor(account), account, opts);
-      expect(await untilStopped(engine)).toMatch(/Live price feed stopped/);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(engine.getSnapshot().session?.status).toBe("running");
+      expect(engine.getSnapshot().session?.statusText).toMatch(/still running/);
       expect(own.placed).toHaveLength(0);
+      engine.stop("test");
     });
 
     it("every order is exactly the loaded prediction (no other symbol, contract or side)", async () => {
@@ -454,7 +488,7 @@ describe.each(["DEMO", "REAL"] as const)(
 );
 
 describe("REAL unavailable", () => {
-  it("stops with the connection message and never touches DEMO", async () => {
+    it("keeps running when the live connection blips and never touches DEMO", async () => {
     const demo = fakeExecutor("DEMO");
     const real = fakeExecutor("REAL", {
       reject: {
@@ -468,8 +502,11 @@ describe("REAL unavailable", () => {
       realConfirmed: true,
       prediction: EVEN_R100,
     });
-    expect(await untilStopped(engine)).toBe(REAL_CONNECTION_INACTIVE);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(engine.getSnapshot().session?.status).toBe("running");
+    expect(engine.getSnapshot().session?.statusText).toMatch(/still running/);
     expect(demo.spy).not.toHaveBeenCalled();
+    engine.stop("test");
   });
 });
 
@@ -510,7 +547,6 @@ describe("DEMO Auto Trade on the real DEMO provider", () => {
       now: () => clock,
       ensureFeed: () => undefined,
       lastTickAt: () => clock,
-      maxRetries: 3,
     });
     expect(
       engine.start(settingsFor("DEMO"), "DEMO", { prediction: EVEN_R100 }).ok,
@@ -560,6 +596,6 @@ describe("DEMO tick settlement", () => {
     const settled = loadDemoState().trades[0]!;
     expect(settled.status).toBe("won");
     expect(settled.exitPrice).toBe(100.07);
-    expect(settled.payout).toBe(19);
+    expect(settled.payout).toBe(19.52);
   });
 });

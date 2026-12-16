@@ -154,6 +154,8 @@ describe('tick buffer', () => {
     expect(getLastReceivedAt('R_100')).toBe(50)
     recordTicks('R_100', [tick(0.5, 500)], 99)
     expect(getLastReceivedAt('R_100')).toBe(50)
+    recordTicks('R_100', [tick(3, 3000)], 120)
+    expect(getLastReceivedAt('R_100')).toBe(120)
   })
 })
 

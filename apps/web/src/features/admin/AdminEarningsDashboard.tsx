@@ -1,8 +1,10 @@
 ﻿import { useCallback, useEffect, useMemo, useState } from "react";
 import { Alert, Button, Card, PageHeader, Skeleton, Stat } from "@/components/ui";
 import {
-  displayedEarnedTotalKes,
+  adminSplitSummary,
+  displayedAdminPoolKes,
   formatEarnedKes,
+  formatSharePercent,
   splitAdminVisibleKes,
 } from "@/domain/admin-earnings";
 import type { AdminDashboard } from "@/services/admin-dashboard";
@@ -40,14 +42,14 @@ export function AdminEarningsDashboard() {
   }, [load]);
 
   const ready = dash != null;
-  const earnedKes = displayedEarnedTotalKes(dash?.totals.earnedTotalKes);
+  const earnedKes = displayedAdminPoolKes(dash?.totals.collectedKes, dash?.totals.earnedTotalKes);
   const earnedSplit = useMemo(() => splitAdminVisibleKes(earnedKes), [earnedKes]);
 
   return (
     <div className="space-y-8" data-testid="admin-earnings">
       <PageHeader
         title="Earnings"
-        subtitle="Total money earned is split 50% and 50%. Each admin then pays a 5% receivers share of that total."
+        subtitle="Total money earned is split 50/50 between sonshas and rulieey. Each admin then pays a 5% receivers share of their own amount."
         actions={
           isSignedIn ? (
             <Button type="button" variant="secondary" onClick={() => void load()} disabled={loading}>
@@ -71,17 +73,17 @@ export function AdminEarningsDashboard() {
           <section className="space-y-3">
             <h2 className="font-display text-lg font-semibold text-paper">Admin split</h2>
             <p className="text-sm text-mist">
-              {`Total money earned is ${formatEarnedKes(earnedSplit.sharedKes)}. sonshas and rulli each receive 50%. A 5% receivers share of that total is taken from each admin.`}
+              {adminSplitSummary(earnedSplit.sharedKes)}
             </p>
             <div className="grid gap-3 md:grid-cols-2" data-testid="earnings-split">
               {earnedSplit.shares.map((share) => (
                 <Card key={share.key} data-testid={`earnings-share-${share.key}`}>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">50%</p>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">{formatSharePercent(share.shareRate)}</p>
                   <h3 className="font-display text-lg font-semibold text-paper">{share.key}</h3>
                   <p className="text-xs text-mist">{share.email}</p>
                   <p className="mt-4 font-mono text-2xl font-semibold text-live">{formatEarnedKes(share.netKes)}</p>
                   <p className="mt-1 text-xs text-paper">Earned after 5% charge</p>
-                  <p className="mt-2 text-xs text-mist">50% split {formatEarnedKes(share.grossKes)}</p>
+                  <p className="mt-2 text-xs text-mist">{formatSharePercent(share.shareRate)} split {formatEarnedKes(share.grossKes)}</p>
                   <p className="text-xs text-mist">Receivers share 5% {formatEarnedKes(share.chargeKes)}</p>
                 </Card>
               ))}
@@ -91,7 +93,7 @@ export function AdminEarningsDashboard() {
           <section className="space-y-3" data-testid="earnings-charge">
             <h2 className="font-display text-lg font-semibold text-paper">Receivers share</h2>
             <p className="text-sm text-mist">
-              Each receivers share is 5% of the total earned, taken from that admin&apos;s 50%. The two receivers shares stay separate.
+              Each receivers share is 5% of that admin&apos;s own amount. The two receivers shares stay separate.
             </p>
             <div className="grid gap-3 md:grid-cols-2">
               {earnedSplit.shares.map((share) => (
@@ -99,7 +101,7 @@ export function AdminEarningsDashboard() {
                   key={share.key}
                   label={`${share.key} receivers share 5%`}
                   value={formatEarnedKes(share.chargeKes)}
-                  hint="5% of total earned"
+                  hint="5% of this admin's share"
                 />
               ))}
             </div>
@@ -109,7 +111,7 @@ export function AdminEarningsDashboard() {
                   key={`${share.key}-net`}
                   label={`${share.key} earned after 5% charge`}
                   value={formatEarnedKes(share.netKes)}
-                  hint="50% minus the 5% receivers share"
+                  hint="Share minus the 5% receivers charge"
                   tone="live"
                 />
               ))}

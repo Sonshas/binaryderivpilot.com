@@ -36,12 +36,6 @@ export const STALE_MS = 10_000
 const CANDLE_HISTORY_COUNT = 500
 const SEAM_BACKFILL_DELAY_MS = 4_000
 const CATALOG_TTL_MS = 5 * 60_000
-const QUOTE_REFRESH_GAP_MS = 120
-
-function isDerivRateLimit(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error)
-  return /rate limit/i.test(message)
-}
 
 function mapStatus(status: DerivConnectionStatus): ConnectionStatus {
   switch (status) {
@@ -128,14 +122,9 @@ class DerivRealMarketDataProvider implements MarketDataProvider {
   private ensureListeners(): void {
     if (this.feedUnsub) return
     this.feedUnsub = this.feed().onTick((payload) => this.handleTick(payload))
-    let wasConnected = false
     this.feed().onStatus((status) => {
       const mapped = mapStatus(status)
       for (const handler of this.statusHandlers) handler(mapped)
-      if (status === 'CONNECTED') {
-        if (wasConnected) for (const symbol of this.symbolRefs.keys()) this.scheduleSeamBackfill(symbol, 1000)
-        wasConnected = true
-      }
     })
   }
 
@@ -188,23 +177,10 @@ class DerivRealMarketDataProvider implements MarketDataProvider {
     this.quoteEpochs.set(symbol, epoch)
   }
 
-  async refreshQuotes(symbols: string[]): Promise<void> {
-    if (!isMarketDataProviderConfigured() || getMarketDataProviderId() !== 'deriv') return
-    await this.feed().connect()
-    // Serialize history pulls — parallel ticks_history for the full catalog trips Deriv rate limits.
-    for (const symbol of symbols) {
-      try {
-        const hist = await this.feed().getTicksHistory(symbol, 1)
-        const n = Math.min(hist.prices.length, hist.times.length)
-        if (n === 0) continue
-        this.setListQuote(symbol, Number(hist.prices[n - 1]), Number(hist.times[n - 1]))
-      } catch (err) {
-        if (isDerivRateLimit(err)) break
-      }
-      if (QUOTE_REFRESH_GAP_MS > 0) {
-        await new Promise((resolve) => setTimeout(resolve, QUOTE_REFRESH_GAP_MS))
-      }
-    }
+  async refreshQuotes(_symbols: string[]): Promise<void> {
+    // History and the live subscription stay on the symbol the chart is showing.
+    // A catalog-wide ticks_history poll hits Deriv's rate limit and the shared
+    // socket stops delivering ticks.
   }
 
   async backfillRange(symbol: string, fromMs: number, toMs: number): Promise<void> {

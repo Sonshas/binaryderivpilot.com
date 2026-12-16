@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'rea
 import { createPortal } from 'react-dom'
 import { Link, NavLink, matchPath, useLocation, useNavigate } from 'react-router-dom'
 import { Logo } from '@/components/brand/Logo'
-import { isAdminEmail } from '@/lib/admin-emails'
+import { isStaffUser } from '@/lib/admin-emails'
 import { Icon, type NavIconName } from '@/components/icons'
 import { useAccountMode } from '@/hooks/useAccountMode'
 import { useAuthSession } from '@/hooks/useAuth'
@@ -226,7 +226,7 @@ function ProfileMenu({ account, compact }: { account: AccountSummary; compact: b
   const navigate = useNavigate()
   const close = useRef(() => setOpen(false)).current
   useDismiss(open, close, ref)
-  const isAdmin = isAdminEmail(account.user?.email)
+  const isAdmin = isStaffUser(account.user?.email, account.user?.role)
 
   async function logout() {
     setOpen(false)
@@ -377,6 +377,11 @@ function DesktopBar({ account }: { account: AccountSummary }) {
           <BalanceBlock account={account} />
         </div>
         <NotificationBell unread={account.unread} />
+        {isStaffUser(account.user?.email, account.user?.role) ? (
+          <NavLink to="/admin" className={({ isActive }) => topLinkClass(isActive)} data-testid="admin-top-link">
+            Admin
+          </NavLink>
+        ) : null}
         <ProfileMenu account={account} compact={false} />
       </div>
     </div>
@@ -455,6 +460,22 @@ function MobileDrawer({ account, onClose, returnFocus }: { account: AccountSumma
               {item.to === '/app/notifications' ? <UnreadBadge count={account.unread} /> : null}
             </NavLink>
           ))}
+          {isStaffUser(account.user?.email, account.user?.role) ? (
+            <NavLink
+              to="/admin"
+              onClick={onClose}
+              className={({ isActive }) =>
+                cn(
+                  'flex min-h-11 items-center gap-3 rounded-xl px-3 text-[15px] font-medium hover:bg-surface-2',
+                  isActive ? 'bg-signal/10 text-signal!' : 'text-mist! hover:text-paper!',
+                )
+              }
+              data-testid="admin-drawer-link"
+            >
+              <Icon name="admin" className="h-5 w-5" />
+              <span className="flex-1">Admin</span>
+            </NavLink>
+          ) : null}
         </nav>
       </div>
     </div>,

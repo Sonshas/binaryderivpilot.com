@@ -194,8 +194,13 @@ const completed: StkQueryClassification = { outcome: 'completed', resultCode: '0
 const base: SettlementInput = { status: 'PENDING', expectedKes: 1600, ageMs: 40_000, query: null, callback: null }
 
 describe('decideDarajaSettlement', () => {
-  it('credits only when the STK query confirms payment', () => {
-    expect(decideDarajaSettlement({ ...base, callback: { amountKes: 1600, receipt: 'NLJ7RT61SV' } })).toEqual({ action: 'wait' })
+  it('credits when STK query or a matching paid callback confirms payment', () => {
+    expect(decideDarajaSettlement({ ...base, callback: { amountKes: 1600, receipt: 'NLJ7RT61SV' } })).toEqual({
+      action: 'credit',
+      amountKes: 1600,
+      receipt: 'NLJ7RT61SV',
+    })
+    expect(decideDarajaSettlement({ ...base, callback: { amountKes: 1600, receipt: null } })).toEqual({ action: 'wait' })
     expect(decideDarajaSettlement({ ...base, query: completed, callback: { amountKes: 1600, receipt: 'NLJ7RT61SV' } })).toEqual({
       action: 'credit',
       amountKes: 1600,
@@ -224,10 +229,21 @@ describe('decideDarajaSettlement', () => {
     })
   })
 
-  it('expires after 10 minutes but still credits an expired deposit if payment is confirmed later', () => {
+  it('expires after 10 minutes but still credits when payment is confirmed later', () => {
     expect(decideDarajaSettlement({ ...base, ageMs: DARAJA_EXPIRY_MS + 1 })).toMatchObject({ action: 'fail', kind: 'expired' })
     expect(decideDarajaSettlement({ ...base, status: 'FAILED', failureKind: 'expired', query: completed })).toMatchObject({ action: 'credit' })
-    expect(decideDarajaSettlement({ ...base, status: 'FAILED', failureKind: 'daraja_failed', query: completed })).toEqual({ action: 'none' })
+    expect(
+      decideDarajaSettlement({
+        ...base,
+        status: 'FAILED',
+        failureKind: 'initiation_failed',
+        callback: { amountKes: 1600, receipt: 'NLJ7RT61SV' },
+      }),
+    ).toMatchObject({ action: 'credit', receipt: 'NLJ7RT61SV' })
+    expect(decideDarajaSettlement({ ...base, status: 'FAILED', failureKind: 'daraja_failed', query: completed })).toMatchObject({
+      action: 'credit',
+    })
+    expect(decideDarajaSettlement({ ...base, status: 'FAILED', failureKind: 'daraja_failed', query: null })).toEqual({ action: 'none' })
   })
 
   it('credits a duplicate callback only once', () => {
@@ -252,7 +268,7 @@ describe('provider + query pacing', () => {
     expect(parseDepositProvider(undefined)).toBe('daraja')
     expect(parseDepositProvider('')).toBe('daraja')
     expect(parseDepositProvider('DARAJA')).toBe('daraja')
-    expect(parseDepositProvider(' MegaPay ')).toBe('megapay')
+    expect(parseDepositProvider(' MegaPay ')).toBe('daraja')
     expect(parseDepositProvider('other')).toBe('daraja')
   })
 

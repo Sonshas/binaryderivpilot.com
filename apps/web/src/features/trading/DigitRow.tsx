@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from 'react'
+import { useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
 import { cn } from '@/lib/cn'
 import { scanDigits } from '@/domain/digit-scanner'
 import { digitsFromTicks } from '@/domain/digit-stats'
@@ -14,12 +14,16 @@ const DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const
 const SAMPLE_WINDOW = 100
 const RING_R = 14
 const RING_CIRC = 2 * Math.PI * RING_R
+/** Deploy marker — must appear in live JS bundle after ship. */
+export const DIGIT_POINTER_RING_MARKER = 'DigitPointerRingFollowCursor-v2'
 
 function digitTone(wins: boolean) {
   const win = { stroke: '#00D094', text: '#00D094', track: 'rgba(0,208,148,0.22)' }
   const loss = { stroke: '#ff4d6a', text: '#ff4d6a', track: 'rgba(255,77,106,0.2)' }
   return wins ? win : loss
 }
+
+type PointerRingPos = { x: number; y: number }
 
 export function DigitRow({
   ticks,
@@ -32,7 +36,8 @@ export function DigitRow({
 }) {
   const ticket = useTicketChartSelection()
   const { kind } = useAccountMode()
-  const [hoverDigit, setHoverDigit] = useState<number | null>(null)
+  const rowRef = useRef<HTMLDivElement>(null)
+  const [pointerRing, setPointerRing] = useState<PointerRingPos | null>(null)
   const winRatePercent =
     kind === 'demo' ? demoWinRatePercent(winRatePercentForMode('demo')) : winRatePercentForMode('real')
   const anim = animation && animation.status !== 'idle' && animation.symbol === symbol ? animation : null
@@ -56,8 +61,25 @@ export function DigitRow({
   const uniform = scan.hottest.length === 10
   const maxCount = Math.max(...counts)
   const minCount = Math.min(...counts)
-  // One blue ring only: follows pointer; falls back to latest tick; yields to trade animation cursor.
-  const pointerRingDigit = anim ? null : (hoverDigit ?? lastDigit)
+
+  function updatePointerRing(event: ReactPointerEvent<HTMLDivElement>) {
+    if (anim) {
+      setPointerRing(null)
+      return
+    }
+    const row = rowRef.current
+    if (!row) return
+    const rect = row.getBoundingClientRect()
+    if (rect.width <= 0 || rect.height <= 0) return
+    const x = Math.min(Math.max(event.clientX - rect.left, 0), rect.width)
+    // Keep the ring centered on the SVG circles (top band of each column).
+    const y = Math.min(Math.max(event.clientY - rect.top, 18), 48)
+    setPointerRing({ x, y })
+  }
+
+  function clearPointerRing() {
+    setPointerRing(null)
+  }
 
   return (
     <section
@@ -74,15 +96,18 @@ export function DigitRow({
       data-win-rate={winRatePercent}
       data-first-epoch={ticks[Math.max(0, ticks.length - SAMPLE_WINDOW)]?.epoch ?? ''}
       data-last-epoch={ticks[ticks.length - 1]?.epoch ?? ''}
-      data-hover-digit={hoverDigit ?? ''}
-      data-ring-digit={pointerRingDigit ?? ''}
+      data-pointer-ring={pointerRing ? '1' : '0'}
+      data-pointer-x={pointerRing ? Math.round(pointerRing.x) : ''}
+      data-pointer-y={pointerRing ? Math.round(pointerRing.y) : ''}
+      data-marker={DIGIT_POINTER_RING_MARKER}
     >
-      <div className="relative">
+      <div className="relative" ref={rowRef}>
         <div
           className="relative grid grid-cols-10 gap-1"
           data-testid="digit-distribution"
-          onPointerLeave={() => setHoverDigit(null)}
-          onMouseLeave={() => setHoverDigit(null)}
+          onPointerMove={updatePointerRing}
+          onPointerEnter={updatePointerRing}
+          onPointerLeave={clearPointerRing}
         >
           {DIGITS.map((digit) => {
             const count = counts[digit] ?? 0
@@ -104,8 +129,6 @@ export function DigitRow({
                 data-wins={wins ? 'true' : 'false'}
                 aria-label={`Digit ${digit}: ${wins ? 'wins' : 'loses'} at ${winRatePercent}% admin win rate, ${count} of ${scan.sampleSize} ticks${isCurrent ? ', latest digit' : ''}`}
                 className="flex flex-col items-center"
-                onPointerEnter={() => setHoverDigit(digit)}
-                onMouseEnter={() => setHoverDigit(digit)}
               >
                 <svg
                   viewBox="0 0 40 40"
@@ -147,7 +170,7 @@ export function DigitRow({
             )
           })}
         </div>
-        {pointerRingDigit != null ? <PointerRing digit={pointerRingDigit} /> : null}
+        {!anim && pointerRing ? <PointerRing x={pointerRing.x} y={pointerRing.y} /> : null}
         {anim && anim.cursorDigit != null ? <DigitCursor animation={anim} digit={anim.cursorDigit} /> : null}
       </div>
     </section>
@@ -162,18 +185,25 @@ function digitColumnStyle(digit: number): CSSProperties {
   }
 }
 
-function PointerRing({ digit }: { digit: number }) {
+function PointerRing({ x, y }: { x: number; y: number }) {
   return (
     <div
       aria-hidden="true"
       data-testid="digit-pointer-ring"
-      data-digit={digit}
-      className="pointer-events-none absolute inset-y-0 z-10 motion-safe:transition-[left] motion-safe:duration-150 motion-safe:ease-out"
-      style={digitColumnStyle(digit)}
+      data-marker={DIGIT_POINTER_RING_MARKER}
+      className="pointer-events-none absolute z-30"
+      style={{
+        left: x,
+        top: y,
+        width: 48,
+        height: 48,
+        transform: 'translate(-50%, -50%)',
+      }}
     >
       <span
         data-testid="digit-pointer-ring-circle"
-        className="absolute left-1/2 top-[-5px] h-10 w-10 -translate-x-1/2 rounded-full border-[3px] border-signal-light shadow-[0_0_14px_rgba(96,165,250,0.75)] sm:h-11 sm:w-11"
+        className="block h-12 w-12 rounded-full border-[4px] border-[#3b82f6] bg-transparent shadow-[0_0_0_2px_rgba(255,255,255,0.95),0_0_18px_rgba(59,130,246,0.95)]"
+        style={{ boxShadow: '0 0 0 2px rgba(255,255,255,0.95), 0 0 18px rgba(59,130,246,0.95)' }}
       />
     </div>
   )

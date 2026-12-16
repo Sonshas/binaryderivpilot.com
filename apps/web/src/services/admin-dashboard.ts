@@ -41,9 +41,9 @@ export interface AdminDashboard {
     collectedKes: number | null
     collectedCount: number
     earnedTotalKes: number | null
-    /** Net earnings USD by Nairobi day. Not a customer-payment total. */
+    /** Customer-paid USD by Nairobi day. */
     earnedByDay: Record<string, number>
-    /** Stored admin net KES by Nairobi day. Already retained, so the client must not take 20% again. */
+    /** Customer-paid KES by Nairobi day. The full amount, before each partner's 5% receivers charge. */
     earnedKesByDay: Record<string, number>
     hiddenKes: number | null
     userCount: number

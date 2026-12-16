@@ -98,8 +98,6 @@ export interface AutoTradeEngineDeps {
   newKey: () => string;
   pollMs: number;
   retryMs: number;
-  maxRetries: number;
-  settleTimeoutMs: number;
 }
 
 export const FEED_STALE_MS = 30_000;
@@ -150,8 +148,6 @@ export function createAutoTradeEngine(
     newKey: newIdempotencyKey,
     pollMs: 1_000,
     retryMs: 1_000,
-    maxRetries: 20,
-    settleTimeoutMs: 11 * 60_000,
     ...overrides,
   };
   let session: AutoTradeSession | null = null;
@@ -200,15 +196,18 @@ export function createAutoTradeEngine(
     trade: Trade,
   ): Promise<Trade | null> {
     const executor = executorFor(account, deps.executors);
-    const deadline = deps.now() + deps.settleTimeoutMs;
     for (;;) {
-      if (session?.id !== id) return null;
-      const latest = await executor.getTrade(trade.id);
-      if (latest && latest.status !== "open") {
-        upsertTrade(id, latest);
-        return latest;
+      if (session?.id !== id || session.status !== "running") return null;
+      try {
+        const latest = await executor.getTrade(trade.id);
+        if (latest && latest.status !== "open") {
+          upsertTrade(id, latest);
+          return latest;
+        }
+      } catch (error) {
+        reportBackendIssue("auto_trade", "settlement", error);
       }
-      if (deps.now() > deadline) return null;
+      if (session?.id !== id || session.status !== "running") return null;
       await deps.sleep(deps.pollMs);
     }
   }
@@ -222,138 +221,176 @@ export function createAutoTradeEngine(
     return null;
   }
 
+  function pause(): Promise<void> {
+    return deps.sleep(deps.retryMs).then(
+      () => new Promise((resolve) => setTimeout(resolve, 0)),
+    );
+  }
+
+  function retryable(result: {
+    code: string;
+    message: string;
+  }): boolean {
+    if (
+      /daily limit|resumes tomorrow|trading is paused|cannot trade right now|cannot be placed/i.test(
+        result.message,
+      )
+    ) {
+      return false;
+    }
+    if (result.code === "RETRY" || result.code === "UNAVAILABLE") return true;
+    return (
+      result.code === "REJECTED" &&
+      /moved on before your trade|live price is unavailable|temporarily unavailable|not charged|please try again|already have \d+ open|wait for one to settle|data api|failed to fetch|network|timed out|timeout/i.test(
+        result.message,
+      )
+    );
+  }
+
   async function loop(id: string): Promise<void> {
     while (isRunning(id)) {
-      const current = session!;
-      const { settings, account } = current;
-      const guard = runGuard(id);
-      if (guard) {
-        stop(guard);
-        return;
-      }
-
-      update(id, {
-        phase: "checking",
-        statusText: `Loading ${autoAccountLabel(account)} balance…`,
-      });
-      const executor = executorFor(account, deps.executors);
-      const balance = await executor.getBalance();
-      if (!isRunning(id)) return;
-      if (balance == null) {
-        stop(
-          account === "REAL"
-            ? `${realAccountShort()} balance unavailable — the live trading connection is not active`
-            : `${demoAccountShort()} balance unavailable`,
-        );
-        return;
-      }
-      const progress = botProgress(session!.trades);
-      const stake = resolveAutoStake(
-        martingaleStake(session!),
-        balance,
-        settings,
-      );
-      const reason = evaluateAutoStop(
-        progress,
-        stake,
-        balance,
-        settings,
-        session!.realStakeBounds,
-      );
-      update(id, { balance });
-      if (reason) {
-        stop(reason);
-        return;
-      }
-
-      const pick = orderFromPrediction(current.prediction);
-      deps.ensureFeed(pick.symbol);
-      update(id, {
-        phase: "picking",
-        current: {
-          ...pick,
-          stake,
-          value: deps.quote(pick.symbol),
-          tradeId: null,
-        },
-        statusText: `Next: ${pick.prediction} on ${pick.symbol} for $${stake.toFixed(2)}`,
-      });
-
-      const order = {
-        account,
-        symbol: pick.symbol,
-        selection: pick.selection,
-        stake,
-        durationTicks: settings.durationTicks,
-        runId: id,
-        idempotencyKey: deps.newKey(),
-      };
-      let placed: Trade | null = null;
-      for (let attempt = 0; isRunning(id); attempt += 1) {
-        update(id, {
-          phase: "submitting",
-          statusText: `Placing ${pick.prediction} on ${pick.symbol}…`,
-        });
-        const orderGuard = runGuard(id);
-        if (orderGuard) {
-          stop(orderGuard);
+      try {
+        const current = session!;
+        const { settings, account } = current;
+        const guard = runGuard(id);
+        if (guard) {
+          stop(guard);
           return;
         }
-        const feedStalled =
-          deps.now() - deps.lastTickAt(pick.symbol) > FEED_STALE_MS;
-        const result = feedStalled
-          ? ({
-              ok: false,
-              code: "RETRY",
-              message: "Live price feed stalled",
-            } as const)
-          : await executeTrade(session!.account, deps.executors, order);
-        if (result.ok) {
-          placed = result.trade;
-          break;
-        }
-        if (result.code === "RETRY" && attempt < deps.maxRetries) {
+
+        update(id, {
+          phase: "checking",
+          statusText: `Loading ${autoAccountLabel(account)} balance…`,
+        });
+        const executor = executorFor(account, deps.executors);
+        const balance = await executor.getBalance();
+        if (!isRunning(id)) return;
+        if (balance == null) {
           update(id, {
-            current: { ...session!.current!, value: deps.quote(pick.symbol) },
-            statusText: `Waiting for a live price on ${pick.symbol}…`,
+            phase: "checking",
+            statusText: `Waiting for the ${autoAccountLabel(account)} balance — Auto Trade is still running`,
           });
-          await deps.sleep(deps.retryMs);
+          await pause();
           continue;
         }
-        if (!isRunning(id)) return;
-        if (result.code === "RETRY")
-          stop(`Live price feed stopped on ${pick.symbol}`);
-        else if (result.code === "INSUFFICIENT_FUNDS")
-          stop(`Insufficient ${autoAccountLabel(account)} balance`);
-        else stop(result.message);
-        return;
-      }
-      if (!placed) return;
-      upsertTrade(id, placed);
-      update(id, {
-        phase: "waiting",
-        current: {
-          ...session!.current!,
-          tradeId: placed.id,
-          value: placed.entryPrice ?? session!.current!.value,
-        },
-        statusText: `Open: ${pick.prediction} on ${pick.symbol} — waiting for the settled result`,
-      });
+        const progress = botProgress(session!.trades);
+        const stake = resolveAutoStake(
+          martingaleStake(session!),
+          balance,
+          settings,
+        );
+        const reason = evaluateAutoStop(
+          progress,
+          stake,
+          balance,
+          settings,
+          session!.realStakeBounds,
+        );
+        update(id, { balance });
+        if (reason) {
+          stop(reason);
+          return;
+        }
 
-      const settled = await awaitSettlement(id, account, placed);
-      if (!settled) {
-        if (isRunning(id)) stop("The trade result was not confirmed in time");
-        return;
+        const pick = orderFromPrediction(current.prediction);
+        deps.ensureFeed(pick.symbol);
+        update(id, {
+          phase: "picking",
+          current: {
+            ...pick,
+            stake,
+            value: deps.quote(pick.symbol),
+            tradeId: null,
+          },
+          statusText: `Next: ${pick.prediction} on ${pick.symbol} for $${stake.toFixed(2)}`,
+        });
+
+        const order = {
+          account,
+          symbol: pick.symbol,
+          selection: pick.selection,
+          stake,
+          durationTicks: settings.durationTicks,
+          runId: id,
+          idempotencyKey: deps.newKey(),
+        };
+        let placed: Trade | null = null;
+        for (let attempt = 0; isRunning(id); attempt += 1) {
+          update(id, {
+            phase: "submitting",
+            statusText:
+              attempt === 0
+                ? `Placing ${pick.prediction} on ${pick.symbol}…`
+                : `Still placing ${pick.prediction} on ${pick.symbol}…`,
+          });
+          const orderGuard = runGuard(id);
+          if (orderGuard) {
+            stop(orderGuard);
+            return;
+          }
+          const lastTick = deps.lastTickAt(pick.symbol);
+          const feedStalled =
+            lastTick > 0 && deps.now() - lastTick > FEED_STALE_MS;
+          const result = feedStalled
+            ? ({
+                ok: false,
+                code: "RETRY",
+                message: "Live price feed stalled",
+              } as const)
+            : await executeTrade(session!.account, deps.executors, order);
+          if (result.ok) {
+            placed = result.trade;
+            break;
+          }
+          if (retryable(result)) {
+            deps.ensureFeed(pick.symbol);
+            update(id, {
+              current: {
+                ...session!.current!,
+                value: deps.quote(pick.symbol),
+              },
+              statusText: `Waiting for a live price on ${pick.symbol} — Auto Trade is still running`,
+            });
+            await pause();
+            continue;
+          }
+          if (!isRunning(id)) return;
+          if (result.code === "INSUFFICIENT_FUNDS")
+            stop(`Insufficient ${autoAccountLabel(account)} balance`);
+          else stop(result.message);
+          return;
+        }
+        if (!placed) return;
+        upsertTrade(id, placed);
+        update(id, {
+          phase: "waiting",
+          current: {
+            ...session!.current!,
+            tradeId: placed.id,
+            value: placed.entryPrice ?? session!.current!.value,
+          },
+          statusText: `Open: ${pick.prediction} on ${pick.symbol} — waiting for the settled result`,
+        });
+
+        const settled = await awaitSettlement(id, account, placed);
+        if (!settled) return;
+        const result = settledResult(settled);
+        update(id, {
+          lastResult: {
+            prediction: pick.prediction,
+            digit: settled.exitDigit ?? null,
+            result,
+          },
+          statusText: `${pick.prediction} → ${result}${settled.exitDigit != null ? ` on digit ${settled.exitDigit}` : ""}`,
+        });
+      } catch (error) {
+        reportBackendIssue("auto_trade", "loop", error);
+        if (!isRunning(id)) return;
+        update(id, {
+          statusText: "Connection hiccup — Auto Trade is still running",
+        });
+        await pause();
       }
-      const result = settledResult(settled);
-      update(id, {
-        lastResult: {
-          prediction: pick.prediction,
-          digit: settled.exitDigit ?? null,
-          result,
-        },
-        statusText: `${pick.prediction} → ${result}${settled.exitDigit != null ? ` on digit ${settled.exitDigit}` : ""}`,
-      });
     }
   }
 
@@ -432,11 +469,7 @@ export function createAutoTradeEngine(
         statusText: "Starting…",
       };
       emit();
-      void loop(id).catch((error: unknown) => {
-        reportBackendIssue("auto_trade", "loop", error);
-        if (isRunning(id))
-          stop("Auto Trade stopped unexpectedly. Please try again.");
-      });
+      void loop(id);
       return { ok: true, session };
     },
     stop,

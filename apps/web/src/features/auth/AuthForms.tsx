@@ -59,7 +59,7 @@ export function LoginForm() {
       setOk(result.connected && Boolean(result.data))
       if (result.connected && result.data) {
         acceptUser(result.data, result.message)
-        navigate(resolvePostAuthPath(location.search, location.state), { replace: true })
+        navigate(resolvePostAuthPath(location.search, location.state, result.data.email), { replace: true })
       }
     } catch {
       setOk(false)
@@ -158,26 +158,38 @@ export function SignupForm() {
     setLoading(true)
     setOk(false)
     setMessage(null)
-    const result = await authService.signUp({ name, email, password, phone, country })
-    setLoading(false)
-    if (result.connected && result.data) {
-      setOk(true)
+    const ceiling = globalThis.setTimeout(() => {
+      setLoading(false)
+      setOk(false)
+      setMessage('Account creation is taking too long. Please try again.')
+    }, 30_000)
+    try {
+      const result = await authService.signUp({ name, email, password, phone, country })
+      if (result.connected && result.data) {
+        setOk(true)
+        setMessage(result.message)
+        acceptUser(result.data, result.message)
+        navigate(TRADE_ROUTE, { replace: true })
+        return
+      }
+      const text = result.message.toLowerCase()
+      if (text.includes('email')) {
+        setErrors((prev) => ({ ...prev, email: result.message }))
+        return
+      }
+      if (text.includes('phone')) {
+        setErrors((prev) => ({ ...prev, phone: result.message }))
+        return
+      }
+      setOk(false)
       setMessage(result.message)
-      acceptUser(result.data, result.message)
-      navigate(TRADE_ROUTE, { replace: true })
-      return
+    } catch {
+      setOk(false)
+      setMessage('Account creation is taking too long. Please try again.')
+    } finally {
+      globalThis.clearTimeout(ceiling)
+      setLoading(false)
     }
-    const text = result.message.toLowerCase()
-    if (text.includes('email')) {
-      setErrors((prev) => ({ ...prev, email: result.message }))
-      return
-    }
-    if (text.includes('phone')) {
-      setErrors((prev) => ({ ...prev, phone: result.message }))
-      return
-    }
-    setOk(false)
-    setMessage(result.message)
   }
 
   return (

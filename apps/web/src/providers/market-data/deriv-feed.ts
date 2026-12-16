@@ -83,6 +83,9 @@ export class DerivFeed {
   private lastTickAt = 0
   private streamingSymbols = new Set<string>()
   private watchdogTimer: ReturnType<typeof setInterval> | null = null
+  private pingTimer: ReturnType<typeof setInterval> | null = null
+  /** Deriv stops sending ticks after ~30s without a client ping, then the socket dies. */
+  private readonly pingMs = 15_000
   private readonly staleTickMs: number
 
   constructor(options: DerivFeedOptions = {}) {
@@ -133,6 +136,7 @@ export class DerivFeed {
     this.clearConnectionTimer()
     this.clearAllPolls()
     this.stopWatchdog()
+    this.stopPing()
     this.rejectAllPending(new Error('Deriv feed disconnected'))
     this.tickSubscriptions.clear()
     this.subscribedSymbols.clear()
@@ -417,6 +421,7 @@ export class DerivFeed {
         this.reconnectAttempt = 0
         this.setStatus('CONNECTED')
         this.startWatchdog()
+        this.startPing()
         void this.resubscribeAll()
         resolve()
       }
@@ -424,6 +429,7 @@ export class DerivFeed {
         if (settled) return
         settled = true
         this.clearConnectionTimer()
+        this.stopPing()
         this.setStatus('ERROR')
         reject(err)
         this.scheduleReconnect()
@@ -447,13 +453,14 @@ export class DerivFeed {
       this.ws.onopen = () => finishOk()
       this.ws.onerror = () => finishErr(new Error('Deriv WebSocket error'))
       this.ws.onclose = () => {
+        this.stopPing()
         this.ws = null
         this.rejectAllPending(new Error('Deriv WebSocket closed'))
         if (this.intentionalClose) {
           this.setStatus('DISCONNECTED')
           return
         }
-        this.setStatus('DISCONNECTED')
+        // Stay on RECONNECTING so a blink is not shown or logged as a dropped feed.
         this.scheduleReconnect()
         if (!settled) finishErr(new Error('Deriv WebSocket closed before open'))
       }
@@ -526,6 +533,29 @@ export class DerivFeed {
     this.lastTickAt = Date.now()
     if (this.subscribedSymbols.has(symbol)) this.streamingSymbols.add(symbol)
     for (const listener of this.tickListeners) listener(payload)
+  }
+
+  private sendPing(): void {
+    const open = typeof WebSocket !== 'undefined' ? WebSocket.OPEN : 1
+    if (!this.ws || this.ws.readyState !== open) return
+    try {
+      this.ws.send(JSON.stringify({ ping: 1 }))
+    } catch {
+      /* the close handler reconnects */
+    }
+  }
+
+  private startPing(): void {
+    this.stopPing()
+    this.sendPing()
+    this.pingTimer = setInterval(() => this.sendPing(), this.pingMs)
+  }
+
+  private stopPing(): void {
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer)
+      this.pingTimer = null
+    }
   }
 
   private startWatchdog(): void {

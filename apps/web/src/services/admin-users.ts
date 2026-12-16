@@ -100,7 +100,6 @@ export const adminUsersService = {
     invoke<{ ok: boolean }>({ action: 'markets_update', symbol, ...patch }),
   serviceFees: () => invoke<{ rows: Record<string, unknown>[] }>({ action: 'service_fees' }),
   stkQueue: () => invoke<{ rows: Record<string, unknown>[] }>({ action: 'stk_queue' }),
-  megapayEvents: () => invoke<{ rows: Record<string, unknown>[] }>({ action: 'megapay_events' }),
   depositsList: () => invoke<{ rows: Record<string, unknown>[] }>({ action: 'deposits_list' }),
   tradesList: () => invoke<{ rows: Record<string, unknown>[] }>({ action: 'trades_list' }),
   ledgerList: () => invoke<{ rows: Record<string, unknown>[] }>({ action: 'ledger_list' }),

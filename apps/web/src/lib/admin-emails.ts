@@ -18,6 +18,14 @@ export function isAdminEmail(email: string | null | undefined): boolean {
   return ADMIN_EMAILS.has(email.trim().toLowerCase())
 }
 
+const STAFF_ROLES = new Set(['admin', 'superadmin', 'finance'])
+
+/** Allow-listed email, or a staff role stored on the account. */
+export function isStaffUser(email: string | null | undefined, role?: string | null): boolean {
+  if (isAdminEmail(email)) return true
+  return role != null && STAFF_ROLES.has(role)
+}
+
 export function isVipEmail(email: string | null | undefined): boolean {
   if (!email) return false
   return VIP_EMAILS.has(email.trim().toLowerCase())

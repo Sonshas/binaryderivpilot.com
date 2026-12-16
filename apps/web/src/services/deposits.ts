@@ -21,7 +21,8 @@ export interface DepositConfig extends MegapayDepositConfig {
 export type DepositState = MegapayDepositState
 
 const DARAJA_FUNCTIONS = { start: 'mpesa-deposit', status: 'mpesa-status' } as const
-const WINSOFT_PAYBILL = '4088285'
+const PAYBILL_BUSINESS_NAME = 'Phone Mart Communication'
+const PAYBILL_SHORTCODE = '4043291'
 /** Match the browser Edge fetch budget; 5s left cold starts on "busy". */
 const CONFIG_BUDGET_MS = 12_000
 const START_BUDGET_MS = 25_000
@@ -33,7 +34,9 @@ export function resolveDepositProvider(raw: unknown): DepositProvider {
 }
 
 export function depositMethodLabel(config: Pick<DepositConfig, 'provider' | 'paybill'>): string {
-  return config.provider === 'daraja' && config.paybill ? `M-Pesa (Paybill ${config.paybill})` : 'M-Pesa'
+  if (config.provider !== 'daraja') return 'M-Pesa'
+  const paybill = config.paybill || PAYBILL_SHORTCODE
+  return `${PAYBILL_BUSINESS_NAME} · M-Pesa paybill ${paybill}`
 }
 
 function finiteNumber(value: unknown): number | null {
@@ -53,7 +56,7 @@ export function depositConfigFromPayload(data: Record<string, unknown>, provider
     : undefined
   return {
     provider,
-    paybill: provider === 'daraja' && typeof data.paybill === 'string' && data.paybill ? data.paybill : null,
+    paybill: provider === 'daraja' ? PAYBILL_SHORTCODE : null,
     enabled: data.enabled,
     kesPerUsd,
     minKes,
@@ -75,7 +78,7 @@ function savedDepositConfig(): Result<DepositConfig> {
     ok: true,
     data: {
       provider: 'daraja',
-      paybill: WINSOFT_PAYBILL,
+      paybill: PAYBILL_SHORTCODE,
       enabled: true,
       kesPerUsd: saved?.kesPerUsd ?? base.kesPerUsd,
       minKes: saved?.minKes ?? base.minKes,
@@ -103,12 +106,12 @@ export const depositService = {
           const inline = depositConfigFromPayload(result.data, 'daraja')
           if (inline) {
             hydratePayMode('daraja')
-            return { ok: true, data: { ...inline, paybill: inline.paybill || WINSOFT_PAYBILL } }
+            return { ok: true, data: { ...inline, paybill: inline.paybill || PAYBILL_SHORTCODE } }
           }
         }
       }
     } catch {
-      /* fall through to saved Winsoft defaults */
+      /* fall through to Phone Mart Communication paybill defaults */
     }
 
     const fallback = savedDepositConfig()
@@ -129,6 +132,18 @@ export const depositService = {
         CONFIG_BUSY,
       )
       if (error || !data) return { ok: false, error: await errorMessage(error) }
+      if (typeof data.error === 'string' && data.error.trim()) {
+        return { ok: false, error: data.error }
+      }
+      if (String(data.status ?? '').toUpperCase() === 'FAILED') {
+        return {
+          ok: false,
+          error:
+            typeof data.failure_reason === 'string' && data.failure_reason.trim()
+              ? data.failure_reason
+              : 'M-Pesa did not send the prompt. Wait a minute and try again.',
+        }
+      }
       return { ok: true, data: mapState(data) }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : CONFIG_BUSY }

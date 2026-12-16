@@ -1,18 +1,23 @@
 import { useEffect, useState } from 'react'
+import { isSonshasEmail } from '@/domain/admin-earnings'
 import { useAuthSession } from '@/hooks/useAuth'
 import { adminPanelService } from '@/services/admin-panel'
 
 export type SuperadminState = 'checking' | 'yes' | 'no'
 
-/** Asks the server (public.is_superadmin) whether the signed-in account is the superadmin. */
+/**
+ * Superadmin UI gate: Sonshas email required client-side, then public.is_superadmin on the server.
+ * Rulli (and every other account) is always 'no' — no nav item, no unlock form, no panel.
+ */
 export function useSuperadmin(): SuperadminState {
   const { user, loading } = useAuthSession()
   const [state, setState] = useState<SuperadminState>('checking')
   const userId = user?.id ?? null
+  const email = user?.email ?? null
 
   useEffect(() => {
     if (loading) return
-    if (!userId) {
+    if (!userId || !isSonshasEmail(email)) {
       setState('no')
       return
     }
@@ -33,7 +38,7 @@ export function useSuperadmin(): SuperadminState {
       cancelled = true
       globalThis.clearTimeout(timer)
     }
-  }, [loading, userId])
+  }, [loading, userId, email])
 
   return state
 }

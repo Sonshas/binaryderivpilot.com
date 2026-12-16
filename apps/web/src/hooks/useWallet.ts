@@ -69,6 +69,18 @@ function writeCachedRealWallet(userId: string, wallet: Wallet) {
   }
 }
 
+function realBalanceReady(result: { connected: boolean; data: Wallet | null }): boolean {
+  const wallet = result.data
+  return (
+    Boolean(result.connected) &&
+    wallet != null &&
+    wallet.isSimulated !== true &&
+    typeof wallet.availableBalance === 'number' &&
+    Number.isFinite(wallet.availableBalance) &&
+    (wallet.status === 'ready' || wallet.status === 'empty')
+  )
+}
+
 export function useWallet(kind: AccountMode) {
   const { isSignedIn, user } = useAuthSession()
   const [demoWallet, setDemoWallet] = useState<Wallet>(() => readDemoWallet())
@@ -106,34 +118,37 @@ export function useWallet(kind: AccountMode) {
       setLoading(true)
       setWalletConnected(false)
     }
-    void walletService
-      .getWallet('real')
-      .then((result) => {
+    const load = async () => {
+      try {
+        let result = await walletService.getWallet('real')
+        // The shell can know the user before the access token is stored.
+        // Keep trying that case only — a finished read of 0 is already ready.
+        for (let attempt = 0; attempt < 4 && !cancelled; attempt += 1) {
+          if (realBalanceReady(result) || !isSignedIn || !/Sign in to load/i.test(result.message)) break
+          await new Promise((resolve) => setTimeout(resolve, 700))
+          if (cancelled) return
+          result = await walletService.getWallet('real')
+        }
         if (cancelled) return
         setRealWallet(result.data)
-        const readable =
-          Boolean(result.connected) &&
-          result.data != null &&
-          !result.data.isSimulated &&
-          result.data.availableBalance != null &&
-          (result.data.status === 'ready' || result.data.status === 'empty')
+        const readable = realBalanceReady(result)
         setWalletConnected(readable)
         setMessage(result.message)
         if (readable && result.data && user?.id) {
           writeCachedRealWallet(user.id, result.data)
         }
-      })
-      .catch(() => {
+      } catch {
         if (cancelled) return
         if (!hadCache) {
           setRealWallet(null)
           setWalletConnected(false)
         }
         setMessage('Real wallet could not be loaded. Please try again later.')
-      })
-      .finally(() => {
+      } finally {
         if (!cancelled) setLoading(false)
-      })
+      }
+    }
+    void load()
     return () => {
       cancelled = true
     }

@@ -43,7 +43,6 @@ import {
 } from "@/lib/external-payments";
 import { formatMoney } from "@/lib/format";
 import { markScannerPaid, scannerPaid } from "@/lib/scanner-access";
-import { KycModal } from "@/features/wallet/KycModal";
 import { WithdrawFeeModal } from "@/features/wallet/WithdrawFeeModal";
 import { identityReady } from "@/features/wallet/WithdrawIdentity";
 import {
@@ -469,33 +468,6 @@ export function RealWithdrawPanel({
   }
 
   // ——— One gate modal at a time (never stack) ———
-  if (
-    phase === "gates" &&
-    currentStep === "verification" &&
-    user?.email &&
-    !identityDone
-  ) {
-    return (
-      <KycModal
-        email={user.email}
-        open
-        onClose={onClose}
-        onSubmitted={() => {
-          setIdentityDone(true);
-          // Same step may still need the optional verification fee modal.
-          if (
-            verificationFee > 0 &&
-            !externalPaid("verification", user.email)
-          ) {
-            setIdentityDone(true);
-            return;
-          }
-          void advance();
-        }}
-      />
-    );
-  }
-
   if (
     phase === "gates" &&
     currentStep === "verification" &&

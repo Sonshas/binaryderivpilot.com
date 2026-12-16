@@ -74,9 +74,9 @@ export function TradingPage() {
     const running = getAutoTradeSnapshot().session
     if (running?.status !== 'running') return
     if (running.account !== (kind === 'real' ? 'REAL' : 'DEMO')) stopAutoTrade(`Switched to ${accountShortName(kind)}`)
-    else if (running.prediction.symbol !== activeSymbol) stopAutoTrade('Market changed')
-  }, [kind, activeSymbol])
-  useEffect(() => () => stopAutoTrade('Left the trading page'), [])
+    // The URL symbol is the user's market. The list fallback (markets[0]) must not end a run.
+    else if (symbol && running.prediction.symbol !== symbol) stopAutoTrade('Market changed')
+  }, [kind, symbol])
 
   function setChartSelection(next: ChartSelection) {
     setChartMode(next.mode)

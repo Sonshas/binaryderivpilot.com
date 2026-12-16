@@ -142,14 +142,18 @@ export function PriceChart({
     if (status === 'live' || status === 'simulated' || status === 'connecting' || status === 'reconnecting') {
       return
     }
-    recordAppError({
-      area: 'market_data',
-      operation: 'chart.feed',
-      code: status,
-      message: symbol
-        ? `Chart feed ${status} for ${symbol}`
-        : `Chart feed ${status}`,
-    })
+    // A socket blink recovers in a few seconds. Only keep a log when the feed stays down.
+    const timer = window.setTimeout(() => {
+      recordAppError({
+        area: 'market_data',
+        operation: 'chart.feed',
+        code: status,
+        message: symbol
+          ? `Chart feed ${status} for ${symbol}`
+          : `Chart feed ${status}`,
+      })
+    }, 45_000)
+    return () => window.clearTimeout(timer)
   }, [status, symbol])
 
   const isTicks = mode === 'ticks'

@@ -6,10 +6,10 @@ import {
 export { reportingSplit } from "@/domain/admin-hidden-fee";
 
 /**
- * Real earnings: 20% of each completed payment on or after 22 Nov 2026 is a
- * reporting fee for superadmin only. Admins see that payment's net.
- * Fee cents are round(gross cents * 20%) and do not change when later payments arrive.
- * Both admin accounts then split the net pool 50/50.
+ * Real earnings: the pool is 100% of money earned.
+ * sonshas and rulieey each receive 50%.
+ * Each partner then pays 5% of their own share as the receivers charge.
+ * Historical fee rows stay stored and are not subtracted from this pool.
  */
 export const EARNINGS_ADMINS = [
   {
@@ -19,25 +19,27 @@ export const EARNINGS_ADMINS = [
     visibleShareRate: 0.5,
   },
   {
-    key: "rulli",
-    name: "rulli",
+    key: "rulieey",
+    name: "rulieey",
     email: "rulieeykenya@gmail.com",
     visibleShareRate: 0.5,
   },
 ] as const;
 
-/** Kept for superadmin only. Never named on admin dashboards. */
-export const HIDDEN_SHARE_RATE = 0.2;
-/** Each admin is shown half of the pool that remains after the superadmin slice. */
+/** Active payment fee. Zero, so both partners see the full amount earned. */
+export const HIDDEN_SHARE_RATE = 0;
+/** Fraction of the user list withheld from a filtered admin view. Not a payment fee. */
+export const USER_LIST_HIDDEN_RATE = 0.2;
+/** Each partner's fraction of the full earned pool. */
 export const PARTNER_SHARE_OF_REMAINDER = 0.5;
 export const RULLI_SHARE_RATE = 0.5;
 export const SONSHAS_VISIBLE_SHARE_RATE = 0.5;
 
-/** @deprecated use PARTNER_SHARE_OF_REMAINDER */
+/** @deprecated use SONSHAS_VISIBLE_SHARE_RATE */
 export const ADMIN_SHARE_RATE = 0.5;
-/** Withheld from each of the two partners. Together this is the 10% receivers charging cost. */
+/** Withheld from a partner's own share. The two charges together are 5% of the admin pool. */
 export const CHARGE_RATE_PER_SHARE = 0.05;
-export const RECEIVER_CHARGE_RATE = CHARGE_RATE_PER_SHARE * 2;
+export const RECEIVER_CHARGE_RATE = CHARGE_RATE_PER_SHARE;
 
 export const NAIROBI_TZ = "Africa/Nairobi";
 export const SONSHAS_EMAIL = "sonshasopunga@gmail.com";
@@ -99,15 +101,15 @@ export interface EarningsShare {
 }
 
 export interface DepositEarningsSplit {
-  /** Full completed-payment total (includes the Sonshas-retained 20%). */
+  /** Full completed-payment total. This is the pool both partners see. */
   totalUsd: number;
-  /** Pool after the 20% carve-out — what Rulli sees as “total”. */
+  /** Same as totalUsd. The pool is not reduced before the split. */
   sharedUsd: number;
-  /** Each partner's half of sharedUsd. */
+  /** Each partner's half of the pool. */
   shares: EarningsShare[];
-  /** Retained 20%. Superadmin only. */
+  /** Active fee. Always zero. Historical stored fees are not recalculated here. */
   hiddenUsd: number;
-  /** Sonshas economic total including the hidden slice. */
+  /** sonshas' half of the pool, before the 5% receivers charge. */
   sonshasTotalUsd: number;
   receiverChargeUsd: number;
 }
@@ -121,50 +123,68 @@ function fromCents(cents: number): number {
   return cents / 100;
 }
 
-function buildPartnerShares(
-  sonshasVisibleCents: number,
-  rulliVisibleCents: number,
-  chargeBaseCents: number,
-): EarningsShare[] {
-  const chargeEach = Math.round(chargeBaseCents * CHARGE_RATE_PER_SHARE);
-  const charges = {
-    sonshas: Math.min(sonshasVisibleCents, chargeEach),
-    rulli: Math.min(rulliVisibleCents, chargeEach),
-  } as const;
-  const grossByKey = { sonshas: sonshasVisibleCents, rulli: rulliVisibleCents } as const;
-  return EARNINGS_ADMINS.map((admin) => {
-    const grossCents = grossByKey[admin.key];
-    const chargeCents = charges[admin.key];
+/** Whole-percent label for a partner share rate, such as 50%. */
+export function formatSharePercent(rate: number): string {
+  return `${Math.round(rate * 100)}%`;
+}
+
+/** Admin-dashboard sentence. No fee wording. */
+export function adminSplitSummary(poolKes: number): string {
+  const sonshas = EARNINGS_ADMINS[0];
+  const rulieey = EARNINGS_ADMINS[1];
+  return `Total money earned is ${formatEarnedKes(poolKes)}. ${sonshas.key} receives ${formatSharePercent(sonshas.visibleShareRate)} and ${rulieey.key} receives ${formatSharePercent(rulieey.visibleShareRate)}. A 5% receivers share of each admin's amount is taken from that admin.`;
+}
+
+/** Partner cents of an already-reduced pool. The last partner takes the remainder. */
+function partnerGrossCents(sharedCents: number): number[] {
+  if (sharedCents <= 0) return EARNINGS_ADMINS.map(() => 0);
+  const gross = EARNINGS_ADMINS.map(() => 0);
+  let assigned = 0;
+  for (let index = 0; index < EARNINGS_ADMINS.length - 1; index += 1) {
+    const cents = Math.round(sharedCents * EARNINGS_ADMINS[index].visibleShareRate);
+    gross[index] = cents;
+    assigned += cents;
+  }
+  gross[EARNINGS_ADMINS.length - 1] = Math.max(0, sharedCents - assigned);
+  return gross;
+}
+
+function chargeCentsForShare(shareCents: number): number {
+  return Math.min(shareCents, Math.round(shareCents * CHARGE_RATE_PER_SHARE));
+}
+
+function buildPartnerShares(grossCents: number[]): EarningsShare[] {
+  return EARNINGS_ADMINS.map((admin, index) => {
+    const gross = grossCents[index] ?? 0;
+    const chargeCents = chargeCentsForShare(gross);
     return {
       key: admin.key,
       name: admin.name,
       email: admin.email,
       shareRate: admin.visibleShareRate,
-      grossUsd: fromCents(grossCents),
+      grossUsd: fromCents(gross),
       chargeUsd: fromCents(chargeCents),
-      netUsd: fromCents(grossCents - chargeCents),
+      netUsd: fromCents(gross - chargeCents),
     };
   });
 }
 
 /**
- * Remove the superadmin slice, then split what remains in half.
- * Each charge is 5% of that remaining pool, so the two charges are 10% of the number admins see.
+ * Split the full amount 50/50. Nothing is removed before the split.
+ * Each receivers charge is 5% of that partner's own share.
  */
 export function splitDepositEarnings(totalUsd: number): DepositEarningsSplit {
   const total = toCents(totalUsd);
-  const hidden = Math.round(total * HIDDEN_SHARE_RATE);
-  const shared = Math.max(0, total - hidden);
-  const sonshasVisible = Math.round(shared * PARTNER_SHARE_OF_REMAINDER);
-  const rulliVisible = Math.max(0, shared - sonshasVisible);
-  const shares = buildPartnerShares(sonshasVisible, rulliVisible, shared);
+  const shared = total;
+  const gross = partnerGrossCents(shared);
+  const shares = buildPartnerShares(gross);
 
   return {
     totalUsd: fromCents(total),
     sharedUsd: fromCents(shared),
     shares,
-    hiddenUsd: fromCents(hidden),
-    sonshasTotalUsd: fromCents(sonshasVisible + hidden),
+    hiddenUsd: 0,
+    sonshasTotalUsd: fromCents(gross[0] ?? 0),
     receiverChargeUsd: shares.reduce((sum, share) => sum + share.chargeUsd, 0),
   };
 }
@@ -183,72 +203,57 @@ export interface EarnedTotalShare {
 }
 
 export interface EarnedTotalSplit {
-  /** Recorded earned total, including the retained 20%. */
+  /** Recorded earned total. This is the full amount, before the 5% receivers charges. */
   totalKes: number;
-  /** Pool left after the 20% is deducted. This is the admin-facing total. */
+  /** Same as totalKes. Both partners see this pool. */
   sharedKes: number;
-  /** Retained 20%, shown only when superadmin is unlocked. */
+  /** Active fee. Always zero. */
   hiddenKes: number;
   shares: EarnedTotalShare[];
   receiverChargeKes: number;
 }
 
-/**
- * Remove the superadmin slice, then split the rest in half, in integer cents.
- * Each charge is 5% of the remaining pool.
- */
-export function splitEarnedTotalKes(totalKes: number): EarnedTotalSplit {
-  const total = toCents(totalKes);
-  const hidden = Math.round(total * HIDDEN_SHARE_RATE);
-  const shared = Math.max(0, total - hidden);
-  const sonshasGross = Math.round(shared * PARTNER_SHARE_OF_REMAINDER);
-  const rulliGross = Math.max(0, shared - sonshasGross);
-  const chargeEach = Math.round(shared * CHARGE_RATE_PER_SHARE);
-  const gross = [sonshasGross, rulliGross];
-  const shares = EARNINGS_ADMINS.map((admin, index) => {
-    const grossCents = gross[index] ?? 0;
-    const chargeCents = Math.min(grossCents, chargeEach);
+function earnedShares(grossCents: number[]): EarnedTotalShare[] {
+  return EARNINGS_ADMINS.map((admin, index) => {
+    const gross = grossCents[index] ?? 0;
+    const chargeCents = chargeCentsForShare(gross);
     return {
       key: admin.key,
       name: admin.name,
       email: admin.email,
       shareRate: admin.visibleShareRate,
-      grossKes: fromCents(grossCents),
+      grossKes: fromCents(gross),
       chargeKes: fromCents(chargeCents),
-      netKes: fromCents(grossCents - chargeCents),
+      netKes: fromCents(gross - chargeCents),
     };
   });
+}
+
+/**
+ * Split a gross total 50/50. Nothing is removed before the split.
+ * Each receivers charge is 5% of that partner's own share.
+ * Pass the full customer-paid amount.
+ */
+export function splitEarnedTotalKes(totalKes: number): EarnedTotalSplit {
+  const total = toCents(totalKes);
+  const shared = total;
+  const shares = earnedShares(partnerGrossCents(shared));
   return {
     totalKes: fromCents(total),
     sharedKes: fromCents(shared),
-    hiddenKes: fromCents(hidden),
+    hiddenKes: 0,
     shares,
     receiverChargeKes: fromCents(shares.reduce((sum, share) => sum + Math.round(share.chargeKes * 100), 0)),
   };
 }
 
 /**
- * 50/50 of a pool the admin API already reduced. Does not take another 20%.
+ * 50/50 of a pool that is already the full earned total.
+ * Does not take another charge before the split. Each receivers charge is 5% of that partner's own share.
  */
 export function splitAdminVisibleKes(sharedKes: number): EarnedTotalSplit {
   const shared = toCents(sharedKes);
-  const sonshasGross = Math.round(shared * PARTNER_SHARE_OF_REMAINDER);
-  const rulliGross = Math.max(0, shared - sonshasGross);
-  const chargeEach = Math.round(shared * CHARGE_RATE_PER_SHARE);
-  const gross = [sonshasGross, rulliGross];
-  const shares = EARNINGS_ADMINS.map((admin, index) => {
-    const grossCents = gross[index] ?? 0;
-    const chargeCents = Math.min(grossCents, chargeEach);
-    return {
-      key: admin.key,
-      name: admin.name,
-      email: admin.email,
-      shareRate: admin.visibleShareRate,
-      grossKes: fromCents(grossCents),
-      chargeKes: fromCents(chargeCents),
-      netKes: fromCents(grossCents - chargeCents),
-    };
-  });
+  const shares = earnedShares(partnerGrossCents(shared));
   return {
     totalKes: fromCents(shared),
     sharedKes: fromCents(shared),
@@ -258,9 +263,25 @@ export function splitAdminVisibleKes(sharedKes: number): EarnedTotalSplit {
   };
 }
 
+/** Admin-visible pool: the full gross amount. */
+export function adminVisiblePoolKes(grossKes: number): number {
+  return fromCents(toCents(grossKes));
+}
+
 /**
- * Total earned shown on admin dashboards: the pool after the superadmin slice.
- * Superadmin reads the full total itself.
+ * Pool shown on admin dashboards. Gross is shown in full.
+ * When gross is missing, the fallback is used as-is.
+ */
+export function displayedAdminPoolKes(
+  grossKes: number | null | undefined,
+  fallbackKes: number | null | undefined,
+): number {
+  if (grossKes != null && Number.isFinite(grossKes) && grossKes > 0) return adminVisiblePoolKes(grossKes);
+  return displayedEarnedTotalKes(fallbackKes);
+}
+
+/**
+ * Total earned shown on admin dashboards: the full amount.
  */
 export function visibleEarnedKesForViewer(
   totalKes: number,
@@ -274,21 +295,10 @@ export function visibleEarnedKesForViewer(
 }
 
 /**
- * Split a day's payment amounts into the earned figures with the hidden 20% removed.
- * The results add up to 80% of the day's total. The last payment absorbs rounding.
+ * Day payment amounts shown to admins. The full amount of each payment stays.
  */
 export function amountsWithoutHiddenShare(amounts: number[]): number[] {
-  const cents = amounts.map((amount) => toCents(amount));
-  const total = cents.reduce((sum, value) => sum + value, 0);
-  const shared = Math.max(0, total - Math.round(total * HIDDEN_SHARE_RATE));
-  if (cents.length === 0) return [];
-  let assigned = 0;
-  return cents.map((value, index) => {
-    if (index === cents.length - 1) return fromCents(Math.max(0, shared - assigned));
-    const share = total === 0 ? 0 : Math.floor((value * shared) / total);
-    assigned += share;
-    return fromCents(share);
-  });
+  return amounts.map((amount) => fromCents(toCents(amount)));
 }
 
 /** Displayed total earned. Missing or non-positive values use the KES 10991 default. */
@@ -304,8 +314,7 @@ export function formatEarnedKes(amount: number): string {
   return `KES ${rounded.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
-/** Pure 50/50 of a pool with no further 20% carve (Rulli view of the money he is allowed to see). */
-/** 50/50 of a retained KES pool. The pool is already the admin net, so this does not take another 20%. */
+/** 50/50 of a KES pool. The pool is already the full amount, so this does not take another cut. */
 export function earningsSplitFromRetainedKes(retainedKes: number): DepositEarningsSplit {
   const split = splitAdminVisibleKes(retainedKes);
   return {
@@ -326,22 +335,22 @@ export function earningsSplitFromRetainedKes(retainedKes: number): DepositEarnin
   };
 }
 
+/** 50/50 of a pool that is already the full amount. Does not take another cut. */
 export function splitEqualPartners(totalUsd: number): DepositEarningsSplit {
   const total = toCents(totalUsd);
-  const sonshasVisible = Math.round(total * PARTNER_SHARE_OF_REMAINDER);
-  const rulliVisible = Math.max(0, total - sonshasVisible);
-  const shares = buildPartnerShares(sonshasVisible, rulliVisible, total);
+  const gross = partnerGrossCents(total);
+  const shares = buildPartnerShares(gross);
   return {
     totalUsd: fromCents(total),
     sharedUsd: fromCents(total),
     shares,
     hiddenUsd: 0,
-    sonshasTotalUsd: fromCents(sonshasVisible),
+    sonshasTotalUsd: fromCents(gross[0] ?? 0),
     receiverChargeUsd: shares.reduce((sum, share) => sum + share.chargeUsd, 0),
   };
 }
 
-/** Admin view of a full total: half each of the pool that remains. The removed slice stays on the result for superadmin. */
+/** Admin view of a full total: 50/50 of the whole amount. */
 export function splitForViewer(
   totalUsd: number,
   viewerEmail: string | null | undefined,
@@ -366,7 +375,7 @@ export function isSonshasEmail(email: string | null | undefined): boolean {
   return normalizeAdminEmail(email) === SONSHAS_EMAIL;
 }
 
-/** Shares every admin viewer sees (always the post-hidden 50/50). */
+/** Shares every admin viewer sees (50/50 of the full pool). */
 export function visibleSharesForViewer(
   split: DepositEarningsSplit,
   viewerEmail: string | null | undefined,
@@ -376,8 +385,8 @@ export function visibleSharesForViewer(
 }
 
 /**
- * Hidden 20% / retained line: only Sonshas with client-side superadmin unlock.
- * Email alone is not enough — Rulli is always false.
+ * Historical fee rows: only Sonshas with client-side superadmin unlock.
+ * Email alone is not enough — rulieey is always false.
  */
 export function canSeeHiddenShare(
   viewerEmail: string | null | undefined,
@@ -387,8 +396,7 @@ export function canSeeHiddenShare(
 }
 
 /**
- * Admin dashboards always hide the daily 20% earnings, even when superadmin is unlocked.
- * That hidden slice is shown only inside the superadmin panel.
+ * Regular admin dashboards do not show a fee ledger, even when superadmin is unlocked.
  */
 export function shouldHideAdminEarnings(
   viewerEmail: string | null | undefined,
@@ -411,7 +419,7 @@ export function shouldApplyHiddenCarve(
   return false;
 }
 
-/** Admin-facing total. The hidden 20% is never included. */
+/** Admin-facing total. The full pool, with no fee removed. */
 export function totalForViewer(
   split: DepositEarningsSplit,
   viewerEmail: string | null | undefined,
@@ -424,20 +432,18 @@ export function totalForViewer(
 
 /**
  * Frozen money figure Rulli sees for historical collections (KES).
- * New deposits after {@link RULLI_NEW_DEPOSITS_AFTER} from visible users add on top (still 20% users hidden).
+ * New deposits after {@link RULLI_NEW_DEPOSITS_AFTER} from visible users add on top.
  */
 export const RULLI_BASELINE_MONEY_KES = 10_992;
 /** Deposits credited at/after this instant count toward Rulli’s live total on top of the baseline. */
 export const RULLI_NEW_DEPOSITS_AFTER = "2026-11-22T00:40:00.000Z";
 
 /**
- * Nairobi days on or after this date hide about 20% of that day's payments from admins.
- * Yesterday and earlier stay at the full earned total. Once a day is on or after this date,
- * its hidden payments stay hidden after the day ends.
+ * Kept so older day checks still have a date. New payments are not charged a fee.
  */
 export const DAILY_HIDDEN_FEE_FROM = "2026-11-22";
 
-/** Whether this Nairobi calendar day charges the hidden 20% on its incoming payments. */
+/** Whether this Nairobi calendar day is on or after the old fee date. New payments are not charged. */
 export function dayChargesHiddenFee(day: string | null | undefined): boolean {
   return day != null && day >= DAILY_HIDDEN_FEE_FROM;
 }
@@ -455,7 +461,7 @@ export interface DepositAmountRow {
 export function partitionUsersByHiddenShare<T extends { id: string }>(
   users: T[],
   signedUpAt: (user: T) => string,
-  hiddenRate = HIDDEN_SHARE_RATE,
+  hiddenRate = USER_LIST_HIDDEN_RATE,
 ): { visible: T[]; hidden: T[]; hiddenIds: Set<string> } {
   const ordered = [...users].sort((a, b) => {
     const delta = Date.parse(signedUpAt(a)) - Date.parse(signedUpAt(b));
@@ -472,7 +478,7 @@ export function partitionUsersByHiddenShare<T extends { id: string }>(
   };
 }
 
-/** Users the filtered viewer may see (excludes the hidden 20%). Unlocked Sonshas sees all. */
+/** Users the filtered viewer may see. Unlocked Sonshas sees all. */
 export function usersForViewer<T extends { id: string }>(
   users: T[],
   viewerEmail: string | null | undefined,
@@ -523,8 +529,8 @@ export function partitionDepositsByHiddenShare<T extends { id: string }>(
 }
 
 /**
- * Per-payment 20% on every Nairobi day on or after {@link DAILY_HIDDEN_FEE_FROM}.
- * Visible is every payment. Hidden is every payment whose fee is greater than zero.
+ * Payments whose stored formula fee is greater than zero. The active rate is zero,
+ * so this list stays empty unless a caller passes an older rate.
  */
 export function partitionDailyHiddenFee<T>(
   rows: T[],
@@ -537,7 +543,7 @@ export function partitionDailyHiddenFee<T>(
 
 /**
  * Deposit rows a viewer may list. Every completed payment stays in the list.
- * Admin amounts are the per-payment net from {@link reportingSplit}; this does not drop rows.
+ * Every completed payment stays in the list at the amount paid.
  */
 export function depositsForViewer<T extends { id: string; userId?: string }>(
   rows: T[],
@@ -556,8 +562,7 @@ export function depositsForViewer<T extends { id: string; userId?: string }>(
 }
 
 /**
- * Payments charged into the hidden 20% on each day from {@link DAILY_HIDDEN_FEE_FROM} forward.
- * Unlocked Superadmin uses this list. Rulli never sees these rows.
+ * Payments that still carry a formula fee. The active rate is zero, so this list is empty.
  */
 export function carvedHiddenDeposits<T extends { id: string; userId?: string }>(
   rows: T[],
@@ -590,8 +595,8 @@ function roundUsd(amount: number): number {
 }
 
 /**
- * Full earnings for one Nairobi day, including payments carved into the retained cut.
- * Days before {@link DAILY_HIDDEN_FEE_FROM} have no hidden fee.
+ * Full earnings for one Nairobi day. The visible total is the full amount paid.
+ * The active fee is zero, so the visible total matches the full day.
  */
 export function nairobiDayEarnings<T extends { id: string }>(
   rows: T[],
@@ -620,9 +625,7 @@ export function nairobiDayEarnings<T extends { id: string }>(
 }
 
 /**
- * Days before {@link DAILY_HIDDEN_FEE_FROM} stay complete.
- * That day and every later day charge and hide 20% of that day's incoming payments.
- * Unlocked Sonshas always sees the full day.
+ * Every payment on the day stays in the list.
  */
 export function depositsForViewerOnDay<T extends { id: string; userId?: string }>(
   rows: T[],
@@ -640,7 +643,7 @@ export function depositsForViewerOnDay<T extends { id: string; userId?: string }
 }
 
 /**
- * Span helper for week/month. The daily 20% applies only on days that charge the hidden fee.
+ * Span helper for week/month. Every payment in the span stays in the list.
  */
 export function depositsForViewerInSpan<T extends { id: string; userId?: string }>(
   rows: T[],
@@ -663,8 +666,7 @@ export function depositsForViewerInSpan<T extends { id: string; userId?: string 
 
 /**
  * Period-aware deposit selection for filtered earnings views.
- * Each Nairobi day on or after {@link DAILY_HIDDEN_FEE_FROM} has its own hidden 20% fee.
- * Earlier days stay complete. Lifetime uses the same per-day rule.
+ * Period-aware deposit selection. Every payment in the period stays in the list.
  */
 export function depositsForViewerInPeriod<T extends { id: string; userId?: string }>(
   rows: T[],

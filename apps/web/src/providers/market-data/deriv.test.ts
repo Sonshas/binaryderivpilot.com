@@ -194,6 +194,20 @@ describe('DerivFeed connection / reconnect', () => {
     vi.useRealTimers()
   })
 
+  it('sends a ping as soon as the socket opens', async () => {
+    const feed = new DerivFeed({ url: 'wss://test' })
+    await feed.connect()
+    expect(FakeWebSocket.instances[0]!.sent.some((line) => line.includes('"ping":1'))).toBe(true)
+    feed.disconnect()
+  })
+
+  it('does not request tick history for the whole market list', async () => {
+    expect(derivRealMarketDataProvider.refreshQuotes).toEqual(expect.any(Function))
+    await derivRealMarketDataProvider.refreshQuotes!(['R_75', 'R_100', '1HZ10V', 'R_50', 'R_25', 'R_10'])
+    const history = FakeWebSocket.instances.flatMap((socket) => socket.sent).filter((line) => line.includes('ticks_history'))
+    expect(history).toEqual([])
+  })
+
   it('connects and reports CONNECTED', async () => {
     const feed = new DerivFeed({ url: 'wss://ws.derivws.com/websockets/v3?app_id=1089' })
     await feed.connect()
@@ -323,6 +337,17 @@ describe('DerivFeed connection / reconnect', () => {
     await vi.waitFor(() =>
       expect(FakeWebSocket.instances[0]!.sent.some((s) => s.includes('"forget":"99"'))).toBe(true),
     )
+    feed.disconnect()
+  })
+
+  it('pings the socket so Deriv does not drop an idle connection', async () => {
+    vi.useFakeTimers()
+    const feed = new DerivFeed({ url: 'wss://test', connectionTimeoutMs: 60_000 })
+    const connectPromise = feed.connect()
+    await vi.advanceTimersByTimeAsync(0)
+    await connectPromise
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(FakeWebSocket.instances[0]!.sent.some((line) => line.includes('"ping":1'))).toBe(true)
     feed.disconnect()
   })
 

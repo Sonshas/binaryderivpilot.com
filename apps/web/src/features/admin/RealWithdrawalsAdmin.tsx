@@ -13,7 +13,6 @@ import {
   recordFromAdminRow,
   type KycRecord,
 } from "@/lib/kyc";
-import { withdrawStepOn } from "@/lib/external-payments";
 import { adminUsersService } from "@/services/admin-users";
 import {
   withdrawalService,
@@ -37,22 +36,7 @@ function when(iso: string | null): string {
     : d.toLocaleString("en-KE", { dateStyle: "medium", timeStyle: "short" });
 }
 
-function payoutIdentityReady(
-  email: string | null,
-  byEmail: Map<string, KycRecord>,
-): boolean {
-  if (!withdrawStepOn("verification", email)) return true;
-  if (!email) return false;
-  return identityOnFile(byEmail.get(email.trim().toLowerCase()) ?? null);
-}
-
-function IdentityForPayout({
-  email,
-  record,
-}: {
-  email: string | null;
-  record: KycRecord | null;
-}) {
+function IdentityForPayout({ record }: { record: KycRecord | null }) {
   const photos = record
     ? [
         ["Front", record.idFront],
@@ -65,19 +49,12 @@ function IdentityForPayout({
       className="mt-3 rounded-lg border border-line bg-ink px-3 py-2 text-xs"
       data-testid="admin-withdrawal-identity"
     >
-      <p className="font-semibold text-paper">
-        KYC documents (review before paying)
-      </p>
-      {withdrawStepOn("verification", email) ? (
-        identityOnFile(record) && record ? (
-          <>
-            <p className="mt-1 text-mist">
-              {record.status === "approved"
-                ? "Approved — match these photos to the M-Pesa name before you send."
-                : record.status === "rejected"
-                  ? "Rejected — do not pay until the user re-submits and you approve."
-                  : "Pending your review — match these photos to the M-Pesa name, then approve on Admin → Verification if needed."}
-            </p>
+      <p className="font-semibold text-paper">ID photos</p>
+      {identityOnFile(record) && record ? (
+        <>
+          <p className="mt-1 text-mist">
+            Photos are on file. They are not required before this payout is sent.
+          </p>
             <div className="mt-2 grid grid-cols-3 gap-2">
               {photos.map(([label, src]) => (
                 <figure key={label}>
@@ -92,17 +69,9 @@ function IdentityForPayout({
                 </figure>
               ))}
             </div>
-          </>
-        ) : (
-          <p className="mt-1 text-danger">
-            No ID photos yet. The user is prompted after requesting. Do not send
-            this payout until front, back, and holding-ID photos are on file.
-          </p>
-        )
+        </>
       ) : (
-        <p className="mt-1 text-mist">
-          Account verification is off for all users.
-        </p>
+        <p className="mt-1 text-mist">ID photos are not required for this payout.</p>
       )}
     </div>
   );
@@ -358,7 +327,6 @@ export function RealWithdrawalsAdmin() {
                 ) : null}
               </dl>
               <IdentityForPayout
-                email={row.userEmail}
                 record={
                   row.userEmail
                     ? (kycByEmail.get(row.userEmail.trim().toLowerCase()) ??
@@ -407,11 +375,7 @@ export function RealWithdrawalsAdmin() {
                     <Button
                       type="button"
                       size="sm"
-                      disabled={
-                        busy ||
-                        !(receipts[row.id] ?? "").trim() ||
-                        !payoutIdentityReady(row.userEmail, kycByEmail)
-                      }
+                      disabled={busy || !(receipts[row.id] ?? "").trim()}
                       onClick={() => void act(row, "complete")}
                     >
                       Complete (money sent)

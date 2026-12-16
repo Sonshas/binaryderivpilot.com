@@ -5,7 +5,7 @@ import { useAuthSession } from '@/hooks/useAuth'
 import { resolvePostAuthPath } from '@/lib/auth-redirect'
 
 function AuthShell({ allowSignedIn = false }: { allowSignedIn?: boolean }) {
-  const { isSignedIn, loading } = useAuthSession()
+  const { isSignedIn, loading, user } = useAuthSession()
   const location = useLocation()
 
   if (loading) {
@@ -15,7 +15,7 @@ function AuthShell({ allowSignedIn = false }: { allowSignedIn?: boolean }) {
   }
 
   if (isSignedIn && !allowSignedIn) {
-    return <Navigate to={resolvePostAuthPath(location.search, location.state)} replace />
+    return <Navigate to={resolvePostAuthPath(location.search, location.state, user?.email)} replace />
   }
 
   return (

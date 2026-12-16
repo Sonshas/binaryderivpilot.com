@@ -102,6 +102,17 @@ describe('withdrawGatesCleared', () => {
     expect(externalPaid('tax', 'a@b.com')).toBe(true)
   })
 
+  it('does not block a withdrawal on missing ID photos', () => {
+    saveExternalPayments({
+      verificationEnabled: true,
+      scannerEnabled: false,
+      taxEnabled: false,
+      verificationUsd: 0,
+    })
+    expect(hasIncompleteWithdrawGates('a@b.com', false)).toBe(false)
+    expect(withdrawGatesCleared('a@b.com', false)).toBe(true)
+  })
+
   it('admin fee edits replace prior local cache system-wide on hydrate', () => {
     saveExternalPayments({ scannerUsd: 50, verificationUsd: 10, taxUsd: 20 })
     expect(readExternalPayments().scannerUsd).toBe(50)

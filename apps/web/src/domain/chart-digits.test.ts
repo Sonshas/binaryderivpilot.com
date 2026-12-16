@@ -143,7 +143,10 @@ describe('feed status', () => {
       'disconnected',
     )
     expect(deriveFeedStatus({ ...base, socketStatus: 'reconnecting', lastTickReceivedAt: 99_000, now: 100_000 })).toBe(
-      'disconnected',
+      'live',
+    )
+    expect(deriveFeedStatus({ ...base, socketStatus: 'reconnecting', lastTickReceivedAt: 80_000, now: 100_000 })).toBe(
+      'reconnecting',
     )
   })
 

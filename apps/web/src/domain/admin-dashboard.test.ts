@@ -5,6 +5,7 @@ import dashboardFn from '../../../../supabase/functions/admin-dashboard/index.ts
 import directAdmin from '../../../../supabase/functions/_shared/direct-admin.ts?raw'
 import realWalletFn from '../../../../supabase/functions/real-wallet/index.ts?raw'
 import withdrawServer from '../../../../supabase/functions/_shared/payments/withdraw-server.ts?raw'
+import { nairobiDateKey } from '@/domain/admin-earnings'
 import {
   DASHBOARD_STAFF_ROLES,
   collectedTotals,
@@ -186,5 +187,36 @@ describe('deposit reads are not replaced with an empty list', () => {
     expect(directAdmin).toContain("jsonb_build_object(")
     expect(directAdmin).toContain('deposits?select=')
     expect(directAdmin).toContain('deposit_reporting_splits(gross_kes,fee_kes,net_kes)&account_mode')
+  })
+
+  it('aggregates earned KES by Nairobi credit day, not STK created_at', () => {
+    expect(directAdmin).toContain("nullif(d.details->>'completed_at', '')::timestamptz")
+    expect(directAdmin).toContain('earnedKesByDayFromRows')
+    expect(directAdmin).toContain('order by coalesce(')
+    expect(dashboardFn).toContain('sqlEarnedKesByDay')
+    expect(dashboardFn).toContain("admin.rpc('admin_earned_kes_by_day')")
+    expect(dashboardFn).toContain('row.credited_at ?? row.created_at')
+  })
+})
+
+describe('late-settled deposits', () => {
+  it('attributes KES to the Nairobi completion day, not the STK created day', () => {
+    const late = toDashboardDeposit(
+      deposit({
+        id: 'late-nov',
+        created_at: '2026-11-13T17:11:41.291Z',
+        updated_at: '2026-12-15T17:57:04.862Z',
+        callback_amount_kes: 24300,
+        details: {
+          amount_kes: '24300',
+          completed_at: '2026-12-15T17:57:04.862Z',
+        },
+      }),
+    )
+    expect(nairobiDateKey(late.created_at)).toBe('2026-11-13')
+    expect(nairobiDateKey(late.credited_at)).toBe('2026-12-15')
+    expect(late.amount_kes).toBe(24300)
+    // created-day sum 300700 + these late credits 24300 = 325000 (live Dec 15 gap)
+    expect(300700 + (late.amount_kes ?? 0)).toBe(325000)
   })
 })

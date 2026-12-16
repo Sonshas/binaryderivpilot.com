@@ -82,25 +82,10 @@ export function AutoTradePanel({
     setError(null)
   }, [account])
   useEffect(() => {
-    if (!running) return
-    const onHidden = () => {
-      if (document.visibilityState === 'hidden' && session.account === 'REAL') {
-        stopAutoTrade(`Stopped because the page was hidden — ${accountShortName('real')} Auto Trade never runs unattended`)
-      }
-    }
-    const onOffline = () => stopAutoTrade('Stopped because the connection was lost')
-    const onPageHide = () => stopAutoTrade('Stopped because the page was closed or reloaded')
-    document.addEventListener('visibilitychange', onHidden)
-    window.addEventListener('offline', onOffline)
-    window.addEventListener('pagehide', onPageHide)
-    return () => {
-      document.removeEventListener('visibilitychange', onHidden)
-      window.removeEventListener('offline', onOffline)
-      window.removeEventListener('pagehide', onPageHide)
-    }
-  }, [running, session?.account])
-  useEffect(() => {
-    if (running && session.account === 'REAL' && !isSignedIn) stopAutoTrade('Signed out')
+    if (!running || session.account !== 'REAL' || isSignedIn) return
+    // A token refresh can clear the user for a moment. Wait before ending the run.
+    const timer = window.setTimeout(() => stopAutoTrade('Signed out'), 2_000)
+    return () => window.clearTimeout(timer)
   }, [running, session?.account, isSignedIn])
 
   function settings(): AutoTradeSettings {
@@ -192,8 +177,12 @@ export function AutoTradePanel({
       {belowStart}
 
       {session && (running || session.status === 'stopped') ? (
-        <p className="text-xs text-warn" role="alert" data-testid="auto-trade-error">
-          {error}
+        <p
+          className={running && !error ? 'text-xs text-mist' : 'text-xs text-warn'}
+          role="status"
+          data-testid="auto-trade-error"
+        >
+          {error ?? (running ? session.statusText : session.stopReason)}
         </p>
       ) : null}
 

@@ -133,7 +133,6 @@ export const ADMIN_NAV = [
   { to: '/admin/withdrawals', label: 'Withdrawals' },
   { to: '/admin/deposits', label: 'Deposits' },
   { to: '/admin/stk-queue', label: 'STK queue' },
-  { to: '/admin/megapay', label: 'MegaPay' },
   { to: '/admin/ledger', label: 'Ledger' },
   { to: '/admin/trades', label: 'Trades' },
   { to: '/admin/fees', label: 'Fees' },

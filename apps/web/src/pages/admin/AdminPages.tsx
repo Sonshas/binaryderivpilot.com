@@ -15,7 +15,6 @@ export {
   AdminDepositsLivePage as AdminDepositsPage,
   AdminLedgerLivePage as AdminLedgerPage,
   AdminMarketsPage,
-  AdminMegapayPage,
   AdminNotificationsLivePage as AdminNotificationsPage,
   AdminStkQueuePage,
   AdminSupportLivePage as AdminSupportPage,
@@ -61,8 +60,8 @@ export function AdminFeesPage() {
   return (
     <AdminTablePage
       title="Fees & payments"
-      subtitle={`Deposit pay mode, wallet rates, and cash-out limits for the ${realAccountShort()} wallet.`}
-      message="Pay mode and wallet fees save separately. Stake limits, trade payout, and win rates are under Trade settings. Gate prompts stay under Withdrawal controls."
+      subtitle={`Daraja M-Pesa deposits, wallet rates, and cash-out limits for the ${realAccountShort()} wallet.`}
+      message="Wallet fees save separately. Stake limits, trade payout, and win rates are under Trade settings. Gate prompts stay under Withdrawal controls."
     >
       <div className="space-y-6">
         <AdminPayMode embedded />

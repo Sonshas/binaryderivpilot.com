@@ -125,7 +125,7 @@ export function AdminDepositsLivePage() {
     <div>
       <PageHeader
         title="Deposits"
-        subtitle={`Customer M-Pesa payments. The wallet credit is the USD added to the balance, not a second payment.`}
+        subtitle="Customer M-Pesa payments stay the amount paid. The balance is that credit after the earnings rule."
         actions={<Button type="button" size="sm" variant="secondary" onClick={() => void refresh()}>Refresh</Button>}
       />
       {error ? <p className="text-sm text-put">{error}</p> : null}
@@ -136,7 +136,7 @@ export function AdminDepositsLivePage() {
           <li key={String(row.id)} className="rounded-xl border border-line px-3 py-2">
             {when(row.credited_at ?? row.created_at)} · {String(row.user_email ?? String(row.user_id).slice(0, 8))} ·{' '}
             {String(row.payment ?? 'Deposit')} · Customer payment {row.amount_kes != null ? formatKes(Number(row.amount_kes)) : '—'}
-            {' · '}Wallet credit {formatMoney(Number(row.amount_usd ?? 0))} · {String(row.receipt ?? row.provider ?? '')}
+            {' · '}Balance {formatMoney(Number(row.amount_usd ?? 0))} · {String(row.receipt ?? row.provider ?? '')}
           </li>
         ))}
       </ul>

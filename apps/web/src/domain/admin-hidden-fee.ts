@@ -1,10 +1,10 @@
 /**
- * Per-payment reporting split. The stored deposit and the M-Pesa credit stay gross.
- * On Nairobi days on or after DAILY_HIDDEN_FEE_FROM, fee cents = round(gross cents * 20%)
- * and net cents = gross cents - fee cents. The split depends only on that payment,
- * so a later payment cannot change it. Earlier days stay gross = net, fee = 0.
+ * Per-payment reporting figures. The stored deposit and the M-Pesa credit stay gross.
+ * The active fee rate is zero, so net equals gross. A stored historical split is still
+ * returned when its parts add up. The formula does not invent a new fee, and a later
+ * payment cannot change an earlier row.
  */
-export const HIDDEN_SHARE_RATE = 0.2;
+export const HIDDEN_SHARE_RATE = 0;
 export const DAILY_HIDDEN_FEE_FROM = "2026-11-22";
 export const NAIROBI_TZ = "Africa/Nairobi";
 
@@ -39,7 +39,7 @@ function fromCents(cents: number): number {
   return cents / 100;
 }
 
-/** Fixed 20% reporting split for one completed payment. */
+/** Reporting figures for one completed payment. The active rate adds no fee. */
 export function reportingSplit(
   gross: number,
   at: string | null | undefined,
@@ -143,6 +143,19 @@ export function withCustomerPayment<T extends SplitMoneyRow>(row: T): T {
   };
 }
 
+/**
+ * Customer payment KES stays the amount paid. The USD balance stays the amount
+ * credited. No fee is applied. Fee columns are not copied.
+ */
+export function withPaidAmountAndNetBalance<T extends SplitMoneyRow>(row: T): T {
+  const paid = withCustomerPayment(row);
+  if (paid.amount_usd == null) return paid;
+  return {
+    ...paid,
+    amount_usd: reportingSplit(paid.amount_usd, splitRowAt(paid)).net,
+  };
+}
+
 export interface AnnotatedSplitRow extends SplitMoneyRow {
   gross_kes: number | null;
   fee_kes: number | null;
@@ -194,8 +207,8 @@ export function partitionDailyHiddenFee<T>(
 }
 
 /**
- * Add a figure that was already recorded. Does not take 20% again.
- * Used for the admin net balance and the superadmin gross balance.
+ * Add a figure that was already recorded. Does not apply a fee.
+ * Used when a recorded total and a later amount are shown together.
  */
 export function addRecordedKes(openingKes: number, allocatedKes: number): number {
   const opening = Math.round((openingKes + Number.EPSILON) * 100);

@@ -1,6 +1,6 @@
 {
   "report": {
-    "generatedAt": "2026-10-09T07:07:16.892Z",
+    "generatedAt": "2026-12-16T11:56:14.902Z",
     "stakePerTrade": 1,
     "symbol": "R_10",
     "settleEngine": "outcome/settle via digit-contracts",

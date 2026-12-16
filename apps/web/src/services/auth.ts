@@ -427,12 +427,24 @@ async function phoneTakenOnServer(
 ): Promise<boolean | null> {
   const client = getSupabase();
   if (!client || typeof client.rpc !== "function") return null;
-  const { data, error } = await client.rpc("profile_phone_taken", {
-    p_phone: normalizePhone(phone),
-    p_except: exceptUserId ?? null,
-  });
-  if (error) return null;
-  return data === true;
+  try {
+    const { data, error } = await raceWithTimeout(
+      Promise.resolve(
+        client
+          .rpc("profile_phone_taken", {
+            p_phone: normalizePhone(phone),
+            p_except: exceptUserId ?? null,
+          })
+          .abortSignal(abortSignalAfter(3_000)),
+      ),
+      3_000,
+      "Phone check timed out",
+    );
+    if (error) return null;
+    return data === true;
+  } catch {
+    return null;
+  }
 }
 
 type PhoneLookup =
@@ -690,17 +702,17 @@ export const authService = {
     if (!("error" in granted)) {
       // Write local storage first so RequireAuth/peekSession never wait on Auth locks.
       persistGrantedSession(granted.session);
-      // Do not block the button on setSession. A hung Auth lock used to keep
-      // the form on "Signing in…" after the password grant had already succeeded.
-      void raceWithTimeout(
+      // Deposits and profile reads use this client. Storage alone is not enough:
+      // the in-memory session stays empty until setSession finishes.
+      await raceWithTimeout(
         client.auth.setSession({
           access_token: granted.session.access_token,
           refresh_token: granted.session.refresh_token,
         }),
-        3_000,
+        8_000,
         "Session write timed out",
       ).catch(() => {
-        /* already persisted above */
+        /* local storage already has the grant; the next page load reads it */
       });
       const authUser = granted.user;
       const user = userFromAuthOnly(authUser);
@@ -835,18 +847,37 @@ export const authService = {
       typeof window !== "undefined"
         ? confirmEmailRedirectUrl(window.location.origin)
         : undefined;
-    const { data, error } = await client.auth.signUp({
-      email,
-      password: input.password,
-      options: {
-        emailRedirectTo,
-        data: {
-          name: input.name.trim(),
-          phone: normalizePhone(input.phone ?? "") || undefined,
-          country: input.country?.trim() || undefined,
-        },
-      },
-    });
+    let data: { session: Session | null; user: AuthUser | null };
+    let error: { message: string } | null;
+    try {
+      const signedUp = await raceWithTimeout(
+        client.auth.signUp({
+          email,
+          password: input.password,
+          options: {
+            emailRedirectTo,
+            data: {
+              name: input.name.trim(),
+              phone: normalizePhone(input.phone ?? "") || undefined,
+              country: input.country?.trim() || undefined,
+            },
+          },
+        }),
+        15_000,
+        "Account creation is taking too long. Please try again.",
+      );
+      data = signedUp.data;
+      error = signedUp.error;
+    } catch (err) {
+      return notConnected(
+        null,
+        err instanceof Error && err.message
+          ? err.message
+          : "Account creation is taking too long. Please try again.",
+        "NOT_CONNECTED",
+        "real",
+      );
+    }
     if (error) {
       return notConnected(
         null,
@@ -872,6 +903,15 @@ export const authService = {
       }
       session = signedIn.data.session;
     }
+    persistGrantedSession(session);
+    await raceWithTimeout(
+      client.auth.setSession({
+        access_token: session.access_token,
+        refresh_token: session.refresh_token,
+      }),
+      8_000,
+      "Session write timed out",
+    ).catch(() => undefined);
     const user = await resolveSessionUser(session);
     return okReal(
       user,

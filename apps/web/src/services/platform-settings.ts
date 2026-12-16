@@ -16,17 +16,6 @@ const FUNCTION = 'platform-settings'
 
 export type Result<T> = { ok: true; data: T } | { ok: false; error: string }
 
-export type MegapayAccountId = 'winsoft' | 'vast'
-
-export type MegapayAccountPublic = {
-  id: MegapayAccountId
-  label: string
-  enabled: boolean
-  configured: boolean
-  emailHint: string | null
-  keyHint: string | null
-}
-
 type GatesPayload = {
   paid?: Partial<Record<'verification' | 'scanner' | 'tax', string>>
   place?: WithdrawPlace | null
@@ -36,7 +25,6 @@ type PlatformPayload = {
   ok?: boolean
   withdraw?: ExternalPayments
   payMode?: DepositProvider
-  megapayAccounts?: MegapayAccountPublic[]
   gates?: GatesPayload
   message?: string
   error?: string
@@ -68,7 +56,7 @@ async function invoke(
 
 function applyPayload(payload: PlatformPayload, email?: string | null): void {
   if (payload.withdraw) hydrateExternalPayments(payload.withdraw)
-  if (payload.payMode) hydratePayMode(payload.payMode)
+  hydratePayMode('daraja')
   const key = email?.trim().toLowerCase() ?? ''
   if (!key) return
   const paid = payload.gates?.paid
@@ -86,21 +74,19 @@ export const platformSettingsService = {
     Result<{
       withdraw: ExternalPayments
       payMode: DepositProvider
-      megapayAccounts: MegapayAccountPublic[]
     }>
   > {
     const result = await invoke(undefined, 'GET')
     if (!result.ok) return result
     applyPayload(result.data, email)
-    if (!result.data.withdraw || !result.data.payMode) {
+    if (!result.data.withdraw) {
       return { ok: false, error: 'Platform settings incomplete.' }
     }
     return {
       ok: true,
       data: {
         withdraw: result.data.withdraw,
-        payMode: result.data.payMode,
-        megapayAccounts: result.data.megapayAccounts ?? [],
+        payMode: 'daraja',
       },
     }
   },
@@ -114,24 +100,10 @@ export const platformSettingsService = {
     return { ok: true, data: saved }
   },
 
-  async savePayMode(mode: DepositProvider): Promise<Result<DepositProvider>> {
-    const result = await invoke({ action: 'save_pay_mode', payMode: mode })
+  async savePayMode(_mode: DepositProvider): Promise<Result<DepositProvider>> {
+    const result = await invoke({ action: 'save_pay_mode', payMode: 'daraja' })
     if (!result.ok) return result
-    const saved = hydratePayMode(result.data.payMode ?? mode)
-    return { ok: true, data: saved }
-  },
-
-  async saveMegapayAccounts(
-    patch: Partial<Record<MegapayAccountId, boolean>>,
-  ): Promise<Result<{ accounts: MegapayAccountPublic[]; message: string }>> {
-    const result = await invoke({ action: 'save_megapay_accounts', ...patch })
-    if (!result.ok) return result
-    return {
-      ok: true,
-      data: {
-        accounts: result.data.megapayAccounts ?? [],
-        message: result.data.message ?? 'MegaPay accounts saved.',
-      },
-    }
+    hydratePayMode('daraja')
+    return { ok: true, data: 'daraja' }
   },
 }

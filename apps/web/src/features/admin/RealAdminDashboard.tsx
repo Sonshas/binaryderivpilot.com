@@ -3,8 +3,10 @@ import { Alert, Badge, Button, Card, Input, PageHeader, Skeleton, Stat } from '@
 import {
   nairobiDateKey,
   shiftDateKey,
-  displayedEarnedTotalKes,
+  adminSplitSummary,
+  displayedAdminPoolKes,
   formatEarnedKes,
+  formatSharePercent,
   earningsSplitFromRetainedKes,
   splitAdminVisibleKes,
   weekStartKey,
@@ -36,12 +38,6 @@ function usdLine(usd: number | null, kes: number | null, rate: number): string {
   return formatMoney(kesToUsd(kes, rate))
 }
 
-function kesLine(usd: number | null, kes: number | null, rate: number): string | null {
-  if (kes != null && Number.isFinite(kes)) return formatKes(kes)
-  if (usd != null && Number.isFinite(usd)) return formatKes(usdToKes(usd, rate))
-  return null
-}
-
 function when(iso: string | null): string {
   if (!iso) return '—'
   const d = new Date(iso)
@@ -66,14 +62,6 @@ function depositUsd(row: DashboardDepositRow, rate = depositRate()): number {
   return 0
 }
 
-/** Customer M-Pesa KES. Do not rebuild this from the wallet USD. */
-function depositKes(row: DashboardDepositRow, rate = depositRate()): number | null {
-  if (row.amountKes != null && Number.isFinite(row.amountKes)) return row.amountKes
-  if (row.amountUsd != null && Number.isFinite(row.amountUsd)) return usdToKes(row.amountUsd, rate)
-  return null
-}
-
-/** Amounts on this dashboard are already the admin-visible payments. */
 function adminShownAmounts(rows: DashboardDepositRow[], rate: number): Map<string, number> {
   const shown = new Map<string, number>()
   for (const row of rows) shown.set(row.id, depositUsd(row, rate))
@@ -86,12 +74,14 @@ function AdminShareStrip({
   rate,
   testId = 'admin-dashboard-shares',
   shareTestIdPrefix = 'admin-dashboard-share',
+  afterChargeOnly = false,
 }: {
   split: DepositEarningsSplit
   formatAmount?: (amount: number) => string
   rate: number
   testId?: string
   shareTestIdPrefix?: string
+  afterChargeOnly?: boolean
 }) {
   const showConvertedKes = formatAmount === formatMoney
   return (
@@ -99,14 +89,20 @@ function AdminShareStrip({
       <div className="grid gap-3 md:grid-cols-2">
         {split.shares.map((share) => (
           <Card key={share.key} data-testid={`${shareTestIdPrefix}-${share.key}`}>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">50%</p>
+            {afterChargeOnly ? null : (
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">{formatSharePercent(share.shareRate)}</p>
+            )}
             <h3 className="font-display text-base font-semibold text-paper">{share.key}</h3>
             <p className="text-xs text-mist">{share.email}</p>
             <p className="mt-3 font-mono text-xl font-semibold text-live">{formatAmount(share.netUsd)}</p>
-            <p className="mt-1 text-xs text-paper">Earned after 5% charge</p>
+            <p className="mt-1 text-xs text-paper">Earned after 5% deduction</p>
             {showConvertedKes ? <p className="text-xs text-mist">{formatKes(usdToKes(share.netUsd, rate))}</p> : null}
-            <p className="mt-2 text-xs text-mist">50% split {formatAmount(share.grossUsd)}</p>
-            <p className="text-xs text-mist">Receivers share 5% {formatAmount(share.chargeUsd)}</p>
+            {afterChargeOnly ? null : (
+              <p className="mt-2 text-xs text-mist">{formatSharePercent(share.shareRate)} split {formatAmount(share.grossUsd)}</p>
+            )}
+            <p className={afterChargeOnly ? 'mt-2 text-xs text-mist' : 'text-xs text-mist'}>
+              Receivers share {formatAmount(share.chargeUsd)}
+            </p>
           </Card>
         ))}
       </div>
@@ -124,19 +120,11 @@ export function RealAdminDashboard() {
     () => adminShownAmounts(data?.collected ?? [], rate),
     [data?.collected, rate],
   )
-  const shownKes = useMemo(() => {
-    const shown = new Map<string, number>()
-    for (const row of data?.collected ?? []) {
-      const kes = depositKes(row, rate)
-      if (kes != null) shown.set(row.id, kes)
-    }
-    return shown
-  }, [data?.collected, rate])
   const viewerCollected = useMemo(
     () => data?.collected ?? [],
     [data?.collected],
   )
-  const earnedKes = displayedEarnedTotalKes(data?.totals.earnedTotalKes)
+  const earnedKes = displayedAdminPoolKes(data?.totals.collectedKes, data?.totals.earnedTotalKes)
 
   const load = useCallback(async () => {
     if (!isSignedIn) return
@@ -190,26 +178,24 @@ export function RealAdminDashboard() {
             lifetimeKes={earnedKes}
             visibleEarnedKes={earnedKes}
             shownAmounts={shownAmounts}
-            shownKes={shownKes}
             earnedByDay={data.totals.earnedKesByDay}
           />
           <DailyDepositsPanel
             rows={data.collected}
             shownAmounts={shownAmounts}
-            shownKes={shownKes}
             earnedByDay={data.totals.earnedKesByDay}
             rate={rate}
           />
 
           <section className="space-y-3" data-testid="admin-dashboard-collected">
-            <h2 className="font-display text-lg font-semibold text-paper">Customer payments</h2>
+            <h2 className="font-display text-lg font-semibold text-paper">Balances</h2>
             <p className="text-sm text-mist">
-              {`M-Pesa amounts customers paid. Earnings are separate: total earned ${formatEarnedKes(earnedKes)}. Wallet balances are the credited USD, not this list.`}
+              {`Balances for completed payments. Total earned stays ${formatEarnedKes(earnedKes)}.`}
             </p>
             {viewerCollected.length === 0 ? (
               <p className="text-sm text-mist">No credited M-Pesa deposits.</p>
             ) : (
-              <DepositTable rows={viewerCollected} rate={rate} shownAmounts={shownAmounts} shownKes={shownKes} />
+              <DepositTable rows={viewerCollected} rate={rate} shownAmounts={shownAmounts} />
             )}
           </section>
         </>
@@ -235,14 +221,12 @@ function DashboardPeriods({
   lifetimeKes,
   visibleEarnedKes,
   shownAmounts,
-  shownKes,
   earnedByDay,
 }: {
   data: AdminDashboard
   lifetimeKes: number
   visibleEarnedKes: number
   shownAmounts: Map<string, number>
-  shownKes: Map<string, number>
   earnedByDay: Record<string, number>
 }) {
   const rate = depositRate()
@@ -256,8 +240,6 @@ function DashboardPeriods({
     Math.round(
       (rows.reduce((sum, row) => sum + (shownAmounts.get(row.id) ?? 0), 0) + Number.EPSILON) * 100,
     ) / 100
-  const sumKes = (rows: DashboardDepositRow[]) =>
-    rows.reduce((sum, row) => sum + (shownKes.get(row.id) ?? 0), 0)
   const inDay = (day: string) => data.collected.filter((row) => nairobiDateKey(atOf(row)) === day)
   const inSpan = (start: string) =>
     data.collected.filter((row) => {
@@ -271,38 +253,45 @@ function DashboardPeriods({
   const yesterdayUsd = sumShown(yesterdayRows)
   const yesterdayKes = earnedByDay[yesterday] ?? 0
   const yesterdaySplit = earningsSplitFromRetainedKes(yesterdayKes)
-  const lifetimeUsd = kesToUsd(visibleEarnedKes, rate)
+  const sumEarnedKes = (start: string) =>
+    Math.round(
+      (Object.entries(earnedByDay).reduce((sum, [key, value]) => {
+        if (key >= start && key <= today) return sum + value
+        return sum
+      }, 0) +
+        Number.EPSILON) *
+        100,
+    ) / 100
   const money = [
     {
-      label: 'Customer payments yesterday',
-      value: yesterdayUsd,
-      kes: sumKes(yesterdayRows),
-      hint: `M-Pesa paid on ${yesterday}. Not the available balance.`,
+      label: 'Balance yesterday',
+      value: formatMoney(yesterdayUsd),
+      kes: formatEarnedKes(yesterdayKes),
+      hint: `Credited on ${yesterday} (Nairobi).`,
     },
     {
-      label: 'Customer payments today',
-      value: sumShown(todayRows),
-      kes: sumKes(todayRows),
-      hint: 'M-Pesa paid since midnight. Not the available balance.',
+      label: 'Balance today',
+      value: formatMoney(sumShown(todayRows)),
+      kes: formatEarnedKes(earnedByDay[today] ?? 0),
+      hint: 'Credited since Nairobi midnight.',
     },
     {
-      label: 'Customer payments this week',
-      value: sumShown(weekRows),
-      kes: sumKes(weekRows),
-      hint: 'M-Pesa paid since Monday. Not the available balance.',
+      label: 'Balance this week',
+      value: formatMoney(sumShown(weekRows)),
+      kes: formatEarnedKes(sumEarnedKes(weekStart)),
+      hint: 'Balance since Monday.',
     },
     {
-      label: 'Customer payments this month',
-      value: sumShown(monthRows),
-      kes: sumKes(monthRows),
-      hint: 'M-Pesa paid since the 1st. Not the available balance.',
+      label: 'Balance this month',
+      value: formatMoney(sumShown(monthRows)),
+      kes: formatEarnedKes(sumEarnedKes(monthStart)),
+      hint: 'Balance since the 1st.',
     },
     {
       label: 'Total earned',
-      value: lifetimeUsd,
-      kes: visibleEarnedKes,
-      earned: true,
-      hint: 'Earnings. Separate from customer payment volume.',
+      value: formatEarnedKes(visibleEarnedKes),
+      kes: null,
+      hint: 'Earnings recorded for this account.',
     },
   ]
   const userCounts = resolveUserPeriodCounts(data.users, today, {
@@ -323,14 +312,14 @@ function DashboardPeriods({
   return (
     <div className="space-y-6">
       <section className="space-y-3" data-testid="admin-money-periods">
-        <h2 className="font-display text-lg font-semibold text-paper">Customer payments and earnings</h2>
+        <h2 className="font-display text-lg font-semibold text-paper">Balances and earnings</h2>
         <div className="grid min-w-0 gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {money.map((item) => (
             <Stat
               key={item.label}
               label={item.label}
-              value={item.earned ? formatEarnedKes(item.kes ?? 0) : formatKes(item.kes ?? 0)}
-              subValue={item.earned ? undefined : `Wallet credit ${formatMoney(item.value)}`}
+              value={item.value}
+              subValue={item.kes ?? undefined}
               hint={item.hint}
               tone="live"
             />
@@ -340,17 +329,17 @@ function DashboardPeriods({
       <section className="space-y-3" data-testid="admin-earned-split">
         <h2 className="font-display text-lg font-semibold text-paper">Total earned split</h2>
         <p className="text-sm text-mist">
-          {`Total money earned is ${formatEarnedKes(earnedSplit.sharedKes)}. sonshas and rulli each receive 50%. A 5% receivers share of that total is taken from each admin.`}
+          {adminSplitSummary(earnedSplit.sharedKes)}
         </p>
         <div className="grid gap-3 md:grid-cols-2">
           {earnedSplit.shares.map((share) => (
             <Card key={share.key} data-testid={`admin-earned-share-${share.key}`}>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">50%</p>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">{formatSharePercent(share.shareRate)}</p>
               <h3 className="font-display text-lg font-semibold text-paper">{share.key}</h3>
               <p className="text-xs text-mist">{share.email}</p>
               <p className="mt-3 font-mono text-xl font-semibold text-live">{formatEarnedKes(share.netKes)}</p>
               <p className="mt-1 text-xs text-paper">Earned after 5% charge</p>
-              <p className="mt-2 text-xs text-mist">50% split {formatEarnedKes(share.grossKes)}</p>
+              <p className="mt-2 text-xs text-mist">{formatSharePercent(share.shareRate)} split {formatEarnedKes(share.grossKes)}</p>
               <p className="text-xs text-mist">Receivers share 5% {formatEarnedKes(share.chargeKes)}</p>
             </Card>
           ))}
@@ -361,22 +350,21 @@ function DashboardPeriods({
               key={`${share.key}-receiver`}
               label={`${share.key} receivers share 5%`}
               value={formatEarnedKes(share.chargeKes)}
-              hint="5% of total earned"
+              hint="5% of this admin's share"
             />
           ))}
         </div>
       </section>
       <section className="space-y-3" data-testid="admin-yesterday-shares">
         <h2 className="font-display text-lg font-semibold text-paper">Yesterday admin split</h2>
-        <p className="text-sm text-mist">
-          {`Earnings for ${yesterday} are ${formatEarnedKes(yesterdayKes)}, separate from the customer payments above. sonshas and rulli each receive 50%.`}
-        </p>
+        <p className="text-sm text-mist">Earned after the 5% deduction, and the receivers share.</p>
         <AdminShareStrip
           split={yesterdaySplit}
           formatAmount={formatEarnedKes}
           rate={rate}
           testId="admin-yesterday-share-grid"
           shareTestIdPrefix="admin-yesterday-share"
+          afterChargeOnly
         />
       </section>
       <section className="space-y-3" data-testid="admin-user-periods">
@@ -396,13 +384,11 @@ function DashboardPeriods({
 function DailyDepositsPanel({
   rows,
   shownAmounts,
-  shownKes,
   earnedByDay,
   rate,
 }: {
   rows: DashboardDepositRow[]
   shownAmounts: Map<string, number>
-  shownKes: Map<string, number>
   earnedByDay: Record<string, number>
   rate: number
 }) {
@@ -425,10 +411,6 @@ function DailyDepositsPanel({
       ) / 100,
     [dayRows, shownAmounts],
   )
-  const earnedDayKes = useMemo(
-    () => dayRows.reduce((sum, row) => sum + (shownKes.get(row.id) ?? 0), 0),
-    [dayRows, shownKes],
-  )
   const dayKes = earnedByDay[selectedDay] ?? 0
   const daySplit = useMemo(() => earningsSplitFromRetainedKes(dayKes), [dayKes])
 
@@ -443,7 +425,8 @@ function DailyDepositsPanel({
       <div className="space-y-1">
         <h2 className="font-display text-lg font-semibold text-paper">Daily deposits</h2>
         <p className="text-sm text-mist">
-          Customer payments for one Nairobi day. Earnings for that day are {formatEarnedKes(dayKes)}, separate from the amounts customers paid.
+          Deposits credited on one Nairobi day (completion time, not when STK was started). Earnings for that
+          day are {formatEarnedKes(dayKes)}.
         </p>
       </div>
 
@@ -489,10 +472,10 @@ function DailyDepositsPanel({
 
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3" data-testid="admin-daily-deposits-stats">
         <Stat
-          label={`Customer payments · ${formatDayLabel(selectedDay)}`}
-          value={formatKes(earnedDayKes)}
-          subValue={formatMoney(paymentUsd)}
-          hint="M-Pesa paid that day. Not the wallet balance."
+          label={`Balance · ${formatDayLabel(selectedDay)}`}
+          value={formatMoney(paymentUsd)}
+          subValue={formatEarnedKes(dayKes)}
+          hint="Balance for that day."
           tone="live"
         />
         <Stat
@@ -515,7 +498,7 @@ function DailyDepositsPanel({
           No completed deposits on {formatDayLabel(selectedDay)}.
         </p>
       ) : (
-        <DepositTable rows={dayRows} rate={rate} shownAmounts={shownAmounts} shownKes={shownKes} />
+        <DepositTable rows={dayRows} rate={rate} shownAmounts={shownAmounts} />
       )}
     </section>
   )
@@ -525,12 +508,10 @@ function DepositTable({
   rows,
   rate,
   shownAmounts,
-  shownKes,
 }: {
   rows: DashboardDepositRow[]
   rate: number
   shownAmounts?: Map<string, number>
-  shownKes?: Map<string, number>
 }) {
   return (
     <div className="overflow-x-auto rounded-xl border border-line">
@@ -539,7 +520,7 @@ function DepositTable({
           <tr>
             <th className="px-3 py-2 font-semibold">Who paid</th>
             <th className="px-3 py-2 font-semibold">Payment</th>
-            <th className="px-3 py-2 font-semibold">Customer payment</th>
+            <th className="px-3 py-2 font-semibold">Balance</th>
             <th className="px-3 py-2 font-semibold">Status</th>
             <th className="px-3 py-2 font-semibold">Receipt</th>
             <th className="px-3 py-2 font-semibold">Credited</th>
@@ -548,18 +529,12 @@ function DepositTable({
         <tbody>
           {rows.map((row) => {
             const shown = shownAmounts?.get(row.id)
-            const recordedKes = shownKes?.get(row.id)
-            const kes = recordedKes != null ? formatKes(recordedKes) : kesLine(row.amountUsd, row.amountKes, rate)
+            const balance = shown != null ? formatMoney(shown) : usdLine(row.amountUsd, row.amountKes, rate)
             return (
               <tr key={row.id} className="border-b border-line/80 last:border-0" data-testid="admin-deposit-row">
                 <td className="px-3 py-2 text-paper">{payer(row)}</td>
                 <td className="px-3 py-2 text-paper">{row.payment || 'Deposit'}</td>
-                <td className="px-3 py-2 font-mono text-paper">
-                  <span className="block">{kes ?? '—'}</span>
-                  <span className="mt-0.5 block text-xs text-mist">
-                    {`Wallet credit ${shown != null ? formatMoney(shown) : usdLine(row.amountUsd, row.amountKes, rate)}`}
-                  </span>
-                </td>
+                <td className="px-3 py-2 font-mono text-paper">{balance ?? '—'}</td>
                 <td className="px-3 py-2">
                   <Badge tone={statusTone(row.status)}>{row.status}</Badge>
                   {row.provider ? <p className="mt-1 text-[11px] text-mist">{row.provider}</p> : null}

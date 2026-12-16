@@ -15,6 +15,12 @@ describe('resolvePostAuthPath', () => {
     expect(resolvePostAuthPath('', {})).toBe(TRADE_ROUTE)
   })
 
+  it('sends an admin email to the admin dashboard', () => {
+    expect(resolvePostAuthPath('', null, 'rulieeykenya@gmail.com')).toBe('/admin')
+    expect(resolvePostAuthPath('?redirect=%2Fapp%2Ftrade', null, 'rulieeykenya@gmail.com')).toBe('/app/trade')
+    expect(resolvePostAuthPath('', null, 'gipsonotengo@gmail.com')).toBe(TRADE_ROUTE)
+  })
+
   it('honours a redirect query param', () => {
     expect(resolvePostAuthPath('?redirect=%2Fapp%2Ftransactions', null)).toBe('/app/transactions')
   })

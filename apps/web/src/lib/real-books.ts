@@ -40,7 +40,7 @@ export type LocalPaymentKind = "deposit" | "verification" | "scanner" | "tax";
 
 export interface LocalRealDeposit {
   id: string;
-  provider: "daraja" | "megapay";
+  provider: "daraja" | "megapay"; // megapay kept for historical ledger rows only
   kind: LocalPaymentKind;
   amountUsd: number;
   amountKes: number;

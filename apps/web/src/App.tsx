@@ -25,7 +25,6 @@ import {
   AdminFeesPage,
   AdminLedgerPage,
   AdminMarketsPage,
-  AdminMegapayPage,
   AdminNotificationsPage,
   AdminStkQueuePage,
   AdminSupportPage,
@@ -144,7 +143,6 @@ export default function App() {
           <Route path="audit" element={<AdminAuditPage />} />
           <Route path="markets" element={<AdminMarketsPage />} />
           <Route path="stk-queue" element={<AdminStkQueuePage />} />
-          <Route path="megapay" element={<AdminMegapayPage />} />
           <Route path="accounts" element={<Navigate to="/admin/users" replace />} />
           <Route path="service-fees" element={<Navigate to="/admin/deposits" replace />} />
           <Route path="log" element={<Navigate to="/admin/system" replace />} />

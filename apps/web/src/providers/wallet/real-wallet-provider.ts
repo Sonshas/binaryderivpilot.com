@@ -103,27 +103,19 @@ function emptyRealWallet(overrides?: Partial<Wallet>): Wallet {
   };
 }
 
-function mapWallet(row: {
-  id: string;
-  user_id: string;
-  account_id: string;
-  account_mode: string;
-  currency: string;
-  balance: number | string;
-  available_balance: number | string;
-  locked_balance: number | string;
-  status: string;
-  is_simulated: boolean;
-  created_at: string;
-  updated_at: string;
-}): Wallet {
+/** PostgREST may send booleans as real booleans. The string "false" must stay false. */
+function simulatedFlag(value: unknown): boolean {
+  return value === true || value === "true" || value === "t" || value === "1";
+}
+
+function mapWallet(row: WalletRow): Wallet {
   return {
     id: row.id,
     userId: row.user_id,
     accountId: row.account_id,
     accountMode: "real",
     kind: "real",
-    currency: row.currency,
+    currency: row.currency || "USD",
     balance: num(row.balance),
     availableBalance: num(row.available_balance),
     lockedBalance: num(row.locked_balance),
@@ -131,18 +123,20 @@ function mapWallet(row: {
       row.status === "ready" || row.status === "empty"
         ? (row.status as "ready" | "empty")
         : "ready",
-    isSimulated: Boolean(row.is_simulated),
+    isSimulated: simulatedFlag(row.is_simulated),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
 }
 
 /**
- * A hung Data API left Deposit and Trade on "Loading…". Prefer the real-wallet
- * Edge Function (direct Postgres) and fail the PostgREST fallback quickly.
- * Keep this under the shell's perceived "snappy" budget.
+ * One wallet row. Do not share the Auth lock or the 2.5s Data API abort:
+ * a slow session or users-row read was cancelling this and the balance stayed blank.
  */
-const WALLET_READ_TIMEOUT_MS = 4_500;
+const WALLET_READ_TIMEOUT_MS = 8_000;
+
+const WALLET_COLUMNS =
+  "id,user_id,account_id,account_mode,currency,balance,available_balance,locked_balance,status,is_simulated,created_at,updated_at";
 
 type WalletRow = {
   id: string;
@@ -154,7 +148,7 @@ type WalletRow = {
   available_balance: number | string;
   locked_balance: number | string;
   status: string;
-  is_simulated: boolean;
+  is_simulated: boolean | string;
   created_at: string;
   updated_at: string;
 };
@@ -196,11 +190,13 @@ function loadMoneyActivity(
       ) {
         return null;
       }
-      walletRowCache = {
-        userId,
-        at: Date.now(),
-        data: (invoked.data.wallet ?? null) as WalletRow | null,
-      };
+      if (invoked.data.wallet) {
+        walletRowCache = {
+          userId,
+          at: Date.now(),
+          data: invoked.data.wallet,
+        };
+      }
       return invoked.data;
     } catch {
       return null;
@@ -212,67 +208,101 @@ function loadMoneyActivity(
   });
 }
 
-function cachedWalletRow(
+function storedAuth(): { url: string; headers: Record<string, string> } | null {
+  const api = supabaseApiAuth();
+  const token = peekStoredAccessToken();
+  if (!api || !token) return null;
+  return {
+    url: api.url.replace(/\/$/, ""),
+    headers: {
+      apikey: api.key,
+      Authorization: `Bearer ${token}`,
+      Accept: "application/json",
+    },
+  };
+}
+
+/**
+ * The signed-in user's real wallet.
+ * `null` means the read succeeded and there is no row.
+ * `undefined` means the read did not finish — do not treat that as a zero balance.
+ */
+async function fetchOwnRealWallet(
   userId: string,
-  error: { message?: string; name?: string } | null,
-) {
+): Promise<WalletRow | null | undefined> {
+  const auth = storedAuth();
+  if (!auth) return undefined;
+  try {
+    const response = await fetch(
+      `${auth.url}/rest/v1/wallets?select=${WALLET_COLUMNS}&user_id=eq.${encodeURIComponent(userId)}&account_mode=eq.real&is_simulated=eq.false&limit=1`,
+      { headers: auth.headers, signal: AbortSignal.timeout(WALLET_READ_TIMEOUT_MS) },
+    );
+    if (!response.ok) return undefined;
+    const rows = (await response.json()) as unknown;
+    if (!Array.isArray(rows)) return undefined;
+    return (rows[0] as WalletRow | undefined) ?? null;
+  } catch {
+    return undefined;
+  }
+}
+
+async function fetchWalletFromFunction(
+  userId: string,
+): Promise<WalletRow | null | undefined> {
+  const auth = storedAuth();
+  if (!auth) return undefined;
+  try {
+    const response = await fetch(`${auth.url}/functions/v1/real-wallet`, {
+      method: "GET",
+      headers: auth.headers,
+      signal: AbortSignal.timeout(WALLET_READ_TIMEOUT_MS),
+    });
+    if (!response.ok) return undefined;
+    const body = (await response.json()) as MoneyActivity;
+    if (!body || !Object.prototype.hasOwnProperty.call(body, "wallet")) return undefined;
+    const wallet = body.wallet ?? null;
+    if (wallet && wallet.user_id !== userId) return undefined;
+    return wallet;
+  } catch {
+    return undefined;
+  }
+}
+
+function cachedRealRow(userId: string): WalletRow | null {
   if (
     walletRowCache &&
     walletRowCache.userId === userId &&
+    walletRowCache.data &&
+    !simulatedFlag(walletRowCache.data.is_simulated) &&
     Date.now() - walletRowCache.at < 5 * 60_000
   ) {
-    return { data: walletRowCache.data, error: null };
+    return walletRowCache.data;
   }
-  return { data: null, error };
+  return null;
 }
 
-async function readRealWalletRow(
-  client: NonNullable<ReturnType<typeof getSupabase>>,
-  userId: string,
-) {
-  const activity = await loadMoneyActivity(client, userId);
-  if (activity && Object.prototype.hasOwnProperty.call(activity, "wallet")) {
-    return {
-      data: (activity.wallet ?? null) as WalletRow | null,
-      error: null,
-    };
+async function readRealWalletRow(userId: string): Promise<{
+  data: WalletRow | null;
+  error: { message?: string } | null;
+}> {
+  let own = await fetchOwnRealWallet(userId);
+  if (own === undefined) {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    own = await fetchOwnRealWallet(userId);
   }
-
-  let result: {
-    data: WalletRow | null;
-    error: { message?: string; name?: string } | null;
-  };
-  try {
-    result = await raceWithTimeout(
-      Promise.resolve(
-        client
-          .from("wallets")
-          .select(
-            "id, user_id, account_id, account_mode, currency, balance, available_balance, locked_balance, status, is_simulated, created_at, updated_at",
-          )
-          .eq("user_id", userId)
-          .eq("account_mode", "real")
-          .abortSignal(abortSignalAfter(WALLET_READ_TIMEOUT_MS))
-          .maybeSingle(),
-      ),
-      WALLET_READ_TIMEOUT_MS,
-      "Wallet read timed out",
-    );
-  } catch (err) {
-    return cachedWalletRow(
-      userId,
-      err instanceof Error ? err : new Error("Wallet read timed out"),
-    );
+  if (own !== undefined) {
+    if (own) walletRowCache = { userId, at: Date.now(), data: own };
+    return { data: own, error: null };
   }
-  if (!result.error) {
-    walletRowCache = {
-      userId,
-      at: Date.now(),
-      data: (result.data as WalletRow | null) ?? null,
-    };
-    return result;
+  const viaFunction = await fetchWalletFromFunction(userId);
+  if (viaFunction) {
+    walletRowCache = { userId, at: Date.now(), data: viaFunction };
+    return { data: viaFunction, error: null };
   }
-  return cachedWalletRow(userId, result.error);
+  const cached = cachedRealRow(userId);
+  if (cached) return { data: cached, error: null };
+  if (viaFunction === null) return { data: null, error: null };
+  return { data: null, error: { message: "Wallet read failed" } };
 }
 
 function mapTxStatus(status: string): TransactionStatus {
@@ -372,21 +402,7 @@ export const realWalletProvider: WalletProvider = {
       );
     }
 
-    const client = getSupabase()!;
-    let userId: string | null = null;
-    try {
-      const raced = await Promise.race([
-        client.auth.getSession(),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 1_500)),
-      ]);
-      userId = raced?.data?.session?.user?.id ?? null;
-    } catch {
-      userId = null;
-    }
-    if (!userId) {
-      const { peekStoredAuthUser } = await import("@/lib/supabase");
-      userId = peekStoredAuthUser()?.id ?? null;
-    }
+    const userId = peekStoredAuthUser()?.id ?? null;
     if (!userId) {
       const email = localRealEmail();
       if (email)
@@ -401,7 +417,7 @@ export const realWalletProvider: WalletProvider = {
       );
     }
 
-    const { data, error } = await readRealWalletRow(client, userId);
+    const { data, error } = await readRealWalletRow(userId);
 
     if (error) {
       reportBackendIssue("wallet", "wallets.read", error);
@@ -418,7 +434,7 @@ export const realWalletProvider: WalletProvider = {
         "NOT_CONNECTED",
       );
     }
-    if (data.is_simulated) {
+    if (simulatedFlag(data.is_simulated)) {
       return notConnected(
         emptyRealWallet({ userId }),
         `${realAccountShort()} wallet is temporarily unavailable.`,
@@ -589,16 +605,34 @@ export const realWalletProvider: WalletProvider = {
       );
     }
 
-    const { data, error } = await client
-      .from("deposits")
-      .select(
-        "id, user_id, account_id, account_mode, wallet_id, amount, currency, method, status, provider, details, is_simulated, created_at, updated_at",
+    let data: { details?: unknown; id: string; user_id: string; account_id: string; wallet_id: string; amount: unknown; currency: string; method: string; status: string; provider?: string | null; created_at?: string; updated_at?: string }[] | null = null
+    let error: { message?: string } | null = null
+    try {
+      const result = await raceWithTimeout(
+        Promise.resolve(
+          client
+            .from("deposits")
+            .select(
+              "id, user_id, account_id, account_mode, wallet_id, amount, currency, method, status, provider, details, is_simulated, created_at, updated_at",
+            )
+            .eq("user_id", userId)
+            .eq("account_mode", "real")
+            .eq("is_simulated", false)
+            .order("created_at", { ascending: false })
+            .abortSignal(abortSignalAfter(3_000)),
+        ),
+        3_000,
+        "Deposits read timed out",
       )
-      .eq("user_id", userId)
-      .eq("account_mode", "real")
-      .eq("is_simulated", false)
-      .order("created_at", { ascending: false })
-      .abortSignal(abortSignalAfter(3_000));
+      data = result.data
+      error = result.error
+    } catch (err) {
+      reportBackendIssue("wallet", "deposits.read", err)
+      return notConnected(
+        [],
+        `${realAccountShort()} deposits read failed. Please try again later.`,
+      )
+    }
 
     if (error) {
       reportBackendIssue("wallet", "deposits.read", error);
@@ -636,8 +670,8 @@ export const realWalletProvider: WalletProvider = {
           typeof details.failure_reason === "string"
             ? details.failure_reason
             : null,
-        createdAt: row.created_at,
-        updatedAt: row.updated_at,
+        createdAt: row.created_at ?? "",
+        updatedAt: row.updated_at ?? "",
       };
     });
 

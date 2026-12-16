@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
 import { ProgressLoader } from '@/components/ProgressLoader'
 import { useAuthSession } from '@/hooks/useAuth'
-import { isAdminEmail } from '@/lib/admin-emails'
+import { isStaffUser } from '@/lib/admin-emails'
 
 function StaffGate() {
   return <ProgressLoader label="Opening admin" />
@@ -12,7 +12,7 @@ export function RequireStaff({ children }: { children: ReactNode }) {
   const { user, isSignedIn, loading, authService } = useAuthSession()
   const navigate = useNavigate()
   const [kicking, setKicking] = useState(false)
-  const allowed = isAdminEmail(user?.email)
+  const allowed = isStaffUser(user?.email, user?.role)
 
   useEffect(() => {
     if (loading || !isSignedIn || allowed) return

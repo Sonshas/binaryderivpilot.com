@@ -131,7 +131,8 @@ export const demoExecutor: AccountExecutor = {
   },
 };
 
-const REAL_RETRY = /moved on before your trade|Live price is unavailable/i;
+const REAL_RETRY =
+  /moved on before your trade|live price is unavailable|temporarily unavailable|not charged|please try again|already have \d+ open|wait for one to settle|data api|failed to fetch|network|timed out|timeout/i;
 const REAL_UNAVAILABLE = new RegExp(
   `^(Sign in to trade\\.|${realAccountShort()} trading is temporarily unavailable\\.)$`,
 );

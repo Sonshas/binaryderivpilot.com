@@ -9,7 +9,6 @@ import type { Candle, ConnectionStatus, Market, MarketSnapshot, Tick, Timeframe 
 const CHART_UNAVAILABLE = 'Chart history is temporarily unavailable. Retrying…'
 const TICKS_UNAVAILABLE = 'Live ticks are temporarily unavailable. Retrying…'
 const LIST_REFRESH_MS = 2_000
-const QUOTE_REFRESH_MS = 20_000
 const HISTORY_RETRIES = 6
 
 export function useMarkets() {
@@ -42,20 +41,11 @@ export function useMarkets() {
       void provider.listMarkets().then((next) => {
         if (!cancelled && next.length > 0) setMarkets(next)
       })
-    const refreshQuotes = () =>
-      void provider.listMarkets().then(async (list) => {
-        if (cancelled || list.length === 0 || !provider.refreshQuotes) return
-        await provider.refreshQuotes(list.map((m) => m.symbol))
-        refreshList()
-      })
-    refreshQuotes()
     const listTimer = window.setInterval(refreshList, LIST_REFRESH_MS)
-    const quoteTimer = window.setInterval(refreshQuotes, QUOTE_REFRESH_MS)
 
     return () => {
       cancelled = true
       window.clearInterval(listTimer)
-      window.clearInterval(quoteTimer)
       unsubStatus?.()
     }
   }, [kind])
@@ -283,11 +273,14 @@ export function deriveFeedStatus(input: {
   staleMs: number
 }): ConnectionStatus {
   const { socketStatus, lastTickReceivedAt, watchingSince, now, staleMs } = input
-  if (socketStatus === 'live') {
-    if (lastTickReceivedAt > 0 && now - lastTickReceivedAt <= staleMs) return 'live'
+  const fresh = lastTickReceivedAt > 0 && now - lastTickReceivedAt <= staleMs
+  if (socketStatus === 'live' || socketStatus === 'reconnecting') {
+    if (fresh) return 'live'
+    if (socketStatus === 'reconnecting') return 'reconnecting'
     return now - watchingSince <= staleMs && lastTickReceivedAt < watchingSince ? 'connecting' : 'disconnected'
   }
   if (socketStatus === 'connecting') return 'connecting'
+  if (socketStatus === 'simulated') return 'simulated'
   return 'disconnected'
 }
 

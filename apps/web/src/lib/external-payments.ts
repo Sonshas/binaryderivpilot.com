@@ -401,7 +401,8 @@ export function withdrawStepComplete(
   identityDone: boolean,
 ): boolean {
   if (kind === 'verification') {
-    if (!identityDone) return false
+    // ID photos are not required. A configured review fee is the only remaining check.
+    void identityDone
     const fee = readVerificationFeeUsd()
     return fee <= 0 || externalPaid('verification', email)
   }

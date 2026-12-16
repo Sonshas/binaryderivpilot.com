@@ -6,6 +6,7 @@ import { localBooksActive, recordLocalServiceCharge } from '@/lib/real-books'
 import { PayBreakdown } from '@/features/payments/MoneyPair'
 import { MpesaPhoneChoice } from '@/features/payments/MpesaPhoneChoice'
 import { scannerStkService, type ExternalStkKind } from '@/services/scanner-stk'
+import { mpesaPromptFailureMessage, mpesaPromptFailureTitle } from '@/domain/payments/stk-user-message'
 
 export function ExternalStkPay({
   kind,
@@ -44,7 +45,8 @@ export function ExternalStkPay({
     const started = await scannerStkService.start(promptKes(amountUsd), msisdn, kind)
     setSending(false)
     if (!started.ok) {
-      setNotice({ title: 'Payment prompt failed', body: 'Payment prompt failed. Contact support for assistance.', failed: true })
+      const body = mpesaPromptFailureMessage(started.error)
+      setNotice({ title: mpesaPromptFailureTitle(body), body, failed: true })
       return
     }
     setNotice({ title: 'Payment prompt sent', body: 'Check your phone and enter your M-Pesa PIN.', failed: false })
@@ -52,12 +54,16 @@ export function ExternalStkPay({
     const startedAt = Date.now()
     const tick = async () => {
       if (Date.now() - startedAt > 120_000) {
-        setNotice({ title: 'Failed', body: 'Contact support for assistance.', failed: true })
+        setNotice({
+          title: 'Still waiting for M-Pesa',
+          body: 'We have not confirmed this payment yet. If you entered your PIN, it will update when M-Pesa confirms it. Otherwise wait a minute and try again.',
+          failed: true,
+        })
         return
       }
       const result = await scannerStkService.status(checkout)
       if (!result.ok) {
-        setNotice({ title: 'Failed', body: 'Contact support for assistance.', failed: true })
+        pollRef.current = window.setTimeout(() => void tick(), 3000)
         return
       }
       if (result.data.status === 'COMPLETED') {
@@ -67,7 +73,8 @@ export function ExternalStkPay({
         return
       }
       if (result.data.status === 'FAILED' || result.data.status === 'CANCELLED') {
-        setNotice({ title: 'Failed', body: 'Contact support for assistance.', failed: true })
+        const body = mpesaPromptFailureMessage(result.data.failureReason, result.data.status)
+        setNotice({ title: mpesaPromptFailureTitle(body), body, failed: true })
         return
       }
       pollRef.current = window.setTimeout(() => void tick(), 3000)

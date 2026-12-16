@@ -6,8 +6,8 @@ import {
   formatEarnedKes,
   nairobiDateKey,
   nairobiDayEarnings,
-  reportingSplit,
   shiftDateKey,
+  formatSharePercent,
   splitDepositEarnings,
   splitEqualPartners,
   splitEarnedTotalKes,
@@ -250,7 +250,7 @@ function DayEarningsSection() {
   return (
     <Section
       title="Money earned each day"
-      subtitle="Full earnings for any Nairobi day, including the retained cut that stays off admin dashboards."
+      subtitle="Full earnings for any Nairobi day. The amount is split 50/50 between sonshas and rulieey."
       testId="superadmin-day-earnings-section"
     >
       {loading && !dash ? <p className="text-sm text-mist">Loading this day’s payments…</p> : null}
@@ -321,10 +321,7 @@ function RetainedShareSection() {
     () => Math.round((todayHidden.reduce((sum, row) => sum + amountOf(row), 0) + Number.EPSILON) * 100) / 100,
     [todayHidden, amountOf],
   )
-  const todaySplit = useMemo(
-    () => splitEqualPartners(Math.max(0, todayUsd - todayHiddenUsd)),
-    [todayUsd, todayHiddenUsd],
-  )
+  const todaySplit = useMemo(() => splitEqualPartners(todayUsd), [todayUsd])
   const earnedSplit = useMemo(
     () => splitEarnedTotalKes(displayedEarnedTotalKes(dash?.totals.earnedTotalKes)),
     [dash?.totals.earnedTotalKes],
@@ -332,8 +329,8 @@ function RetainedShareSection() {
 
   return (
     <Section
-      title="Retained share"
-      subtitle="Visible only while Superadmin is unlocked. Today's retained cut, its payments, and the lifetime retained amount stay off admin dashboards."
+      title="Partner split"
+      subtitle="Visible only while Superadmin is unlocked. The full amount is split 50/50 between sonshas and rulieey. Each then pays 5% of their own half."
       testId="superadmin-retained-share"
     >
       {loading && !dash ? <Skeleton className="h-28" /> : null}
@@ -341,9 +338,9 @@ function RetainedShareSection() {
       {dash ? (
         <>
           <div className="space-y-3" data-testid="superadmin-today-cut">
-            <h3 className="font-display text-base font-semibold text-paper">Today's retained cut</h3>
+            <h3 className="font-display text-base font-semibold text-paper">Today</h3>
             <p className="text-sm text-mist">
-              Nairobi day {today}. This cut of today's completed payments stays off admin dashboards.
+              Nairobi day {today}. Today's completed payments are split 50/50.
             </p>
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <Stat
@@ -354,19 +351,19 @@ function RetainedShareSection() {
                 tone="live"
               />
               <Card data-testid="superadmin-today-hidden">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">Today's retained cut</p>
-                <h3 className="mt-1 font-display text-base font-semibold text-paper">sonshasopunga</h3>
-                <p className="text-xs text-mist">Hidden from admins</p>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">Previously recorded</p>
+                <h3 className="mt-1 font-display text-base font-semibold text-paper">Older rows</h3>
+                <p className="text-xs text-mist">Not deducted from today's split</p>
                 <p className="mt-3 font-mono text-xl font-semibold text-live">{formatMoney(todayHiddenUsd)}</p>
                 <p className="mt-1 text-xs text-mist">{formatKes(usdToKes(todayHiddenUsd, rate))}</p>
                 <p className="mt-1 text-xs text-mist">
-                  {formatMoney(todayHiddenUsd)} across {todayHidden.length} hidden payment{todayHidden.length === 1 ? '' : 's'}
+                  {todayHidden.length} older row{todayHidden.length === 1 ? '' : 's'}
                 </p>
               </Card>
               {todaySplit.shares.map((share) => (
                 <Stat
                   key={share.key}
-                  label={`${share.key} 50%`}
+                  label={`${share.key} ${formatSharePercent(share.shareRate)}`}
                   value={formatMoney(share.netUsd)}
                   subValue={formatKes(usdToKes(share.netUsd, rate))}
                   hint="Earned after the 5% receivers share"
@@ -375,7 +372,7 @@ function RetainedShareSection() {
             </div>
             {todayHidden.length === 0 ? (
               <p className="text-sm text-mist" data-testid="superadmin-today-hidden-empty">
-                No payments have been set aside on today's retained cut yet.
+                No previously recorded rows for today.
               </p>
             ) : (
               <HiddenPaymentsTable rows={todayHidden} amountOf={amountOf} rate={rate} testId="superadmin-today-hidden-row" />
@@ -383,9 +380,9 @@ function RetainedShareSection() {
           </div>
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Stat
-              label="Recorded retained amount"
+              label="Previously recorded"
               value={formatEarnedKes(dash.totals.hiddenKes ?? earnedSplit.hiddenKes)}
-              hint="Kept off admin dashboards"
+              hint="Stored on older payments. Not deducted from the split."
               tone="live"
             />
         <Stat
@@ -395,9 +392,9 @@ function RetainedShareSection() {
           tone="live"
         />
             <Card data-testid="superadmin-share-hidden">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">Retained</p>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">Previously recorded</p>
               <h3 className="mt-1 font-display text-base font-semibold text-paper">sonshasopunga</h3>
-              <p className="text-xs text-mist">Hidden share (not shown to rulli)</p>
+              <p className="text-xs text-mist">Previously recorded on older payments</p>
               <p className="mt-3 font-mono text-xl font-semibold text-live">{formatMoney(hiddenPaymentsUsd)}</p>
               <p className="mt-1 text-xs text-mist">{formatKes(usdToKes(hiddenPaymentsUsd, rate))}</p>
             </Card>
@@ -405,35 +402,35 @@ function RetainedShareSection() {
               label="Shared pool"
               value={formatMoney(split.sharedUsd)}
               subValue={formatKes(usdToKes(split.sharedUsd, rate))}
-              hint="Split 50% and 50%"
+              hint="Split 50/50 between sonshas and rulieey"
             />
             <Stat
-              label="Carved payments"
+              label="Older rows"
               value={String(hiddenRows.length)}
-              hint={`${formatMoney(hiddenPaymentsUsd)} charged on daily incoming payments`}
+              hint="Stored earlier. Not deducted from the split."
             />
           </div>
           <div className="grid gap-3 md:grid-cols-2">
             {split.shares.map((share) => (
               <Card key={share.key} data-testid={`superadmin-share-${share.key}`}>
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">50%</p>
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">{formatSharePercent(share.shareRate)}</p>
                 <h3 className="mt-1 font-display text-base font-semibold text-paper">{share.key}</h3>
                 <p className="text-xs text-mist">{share.email}</p>
                 <p className="mt-3 font-mono text-xl font-semibold text-live">{formatMoney(share.netUsd)}</p>
                 <p className="mt-1 text-xs text-paper">Earned after 5% charge</p>
                 <p className="text-xs text-mist">{formatKes(usdToKes(share.netUsd, rate))}</p>
-                <p className="mt-2 text-xs text-mist">50% split {formatMoney(share.grossUsd)}</p>
+                <p className="mt-2 text-xs text-mist">{formatSharePercent(share.shareRate)} split {formatMoney(share.grossUsd)}</p>
                 <p className="text-xs text-mist">Receivers share 5% {formatMoney(share.chargeUsd)}</p>
               </Card>
             ))}
           </div>
           <div className="space-y-2" data-testid="superadmin-hidden-payments">
-            <h3 className="font-display text-base font-semibold text-paper">Hidden payments (carved out)</h3>
+            <h3 className="font-display text-base font-semibold text-paper">Previously recorded rows</h3>
             <p className="text-sm text-mist">
-              From 22 Nov 2026, a portion of each day's payments is hidden here and stays hidden after that day ends. Days before that are shown in full to admins.
+              Older payments may still have a stored amount here. That amount is not deducted from the 50/50 split.
             </p>
             {hiddenRows.length === 0 ? (
-              <p className="text-sm text-mist">No carved payments in the current deposit list.</p>
+              <p className="text-sm text-mist">No previously recorded rows in the current deposit list.</p>
             ) : (
               <HiddenPaymentsTable rows={hiddenRows} amountOf={amountOf} rate={rate} testId="superadmin-hidden-payment-row" />
             )}
@@ -492,8 +489,7 @@ function SuperadminDayEarnings({
   )
   const grossKes = ledgerKes(earned.rows, (row) => row.grossKes)
   const feeKes = ledgerKes(earned.rows, (row) => row.feeKes)
-  const netKes = ledgerKes(earned.rows, (row) => row.netKes)
-  const pool = useMemo(() => splitEqualPartners(earned.visibleUsd), [earned.visibleUsd])
+  const pool = useMemo(() => splitEqualPartners(earned.fullUsd), [earned.fullUsd])
 
   function applyDay(next: string) {
     const day = /^\d{4}-\d{2}-\d{2}$/.test(next) && next <= today ? next : today
@@ -548,23 +544,24 @@ function SuperadminDayEarnings({
           label={`Money earned · ${formatDayLabel(selectedDay)}`}
           value={formatMoney(earned.fullUsd)}
           subValue={formatKes(grossKes ?? usdToKes(earned.fullUsd, rate))}
-          hint="Full total, including the retained cut"
+          hint="Full amount paid"
           tone="live"
         />
         <Card data-testid="superadmin-day-earnings-hidden">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">20% fee</p>
-          <h3 className="mt-1 font-display text-base font-semibold text-paper">Retained</h3>
-          <p className="mt-3 font-mono text-xl font-semibold text-live">{formatMoney(earned.hiddenUsd)}</p>
-          <p className="mt-1 text-xs text-mist">{formatKes(feeKes ?? usdToKes(earned.hiddenUsd, rate))}</p>
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">Previously recorded</p>
+          <h3 className="mt-1 font-display text-base font-semibold text-paper">Older rows</h3>
+          <p className="mt-3 font-mono text-xl font-semibold text-live">{formatEarnedKes(feeKes ?? 0)}</p>
+          <p className="mt-1 text-xs text-mist">Not deducted from this day's split</p>
           <p className="mt-1 text-xs text-mist">
-            {earned.hiddenCount} payment{earned.hiddenCount === 1 ? '' : 's'} with a fee
+            {earned.rows.filter((row) => (row.feeKes ?? 0) > 0).length} stored row
+            {earned.rows.filter((row) => (row.feeKes ?? 0) > 0).length === 1 ? '' : 's'}
           </p>
         </Card>
         <Stat
-          label="Net"
-          value={formatMoney(earned.visibleUsd)}
-          subValue={formatKes(netKes ?? usdToKes(earned.visibleUsd, rate))}
-          hint="What admins see for this day"
+          label="Split pool"
+          value={formatMoney(earned.fullUsd)}
+          subValue={formatKes(grossKes ?? usdToKes(earned.fullUsd, rate))}
+          hint="50/50 before each 5% receivers charge"
         />
         <Stat
           label="Payments that day"
@@ -573,28 +570,26 @@ function SuperadminDayEarnings({
         />
       </div>
 
-      {earned.chargesFee ? (
+      {feeKes != null && feeKes > 0 ? (
         <p className="text-sm text-mist" data-testid="superadmin-day-earnings-fee-note">
-          {earned.hiddenUsd === 0
-            ? 'No 20% fee was recorded on this day.'
-            : `${formatMoney(earned.hiddenUsd)} is the 20% fee${feeKes == null ? '' : ` (${formatEarnedKes(feeKes)})`}. Admins see the net, ${formatMoney(earned.visibleUsd)}${netKes == null ? '' : ` (${formatEarnedKes(netKes)})`}. Gross is ${grossKes == null ? formatKes(usdToKes(earned.fullUsd, rate)) : formatEarnedKes(grossKes)}.`}
+          {`Previously recorded on this day: ${formatEarnedKes(feeKes)}. The split uses the full amount paid, ${grossKes == null ? formatKes(usdToKes(earned.fullUsd, rate)) : formatEarnedKes(grossKes)}.`}
         </p>
       ) : (
         <p className="text-sm text-mist" data-testid="superadmin-day-earnings-no-fee">
-          None of this day was retained. The full total is what admins see.
+          The full amount paid is split 50/50 between sonshas and rulieey.
         </p>
       )}
 
       <div className="grid gap-3 md:grid-cols-2">
         {pool.shares.map((share) => (
           <Card key={share.key} data-testid={`superadmin-day-share-${share.key}`}>
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">50% of the shared pool</p>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-mist">{formatSharePercent(share.shareRate)} of the shared pool</p>
             <h3 className="font-display text-base font-semibold text-paper">{share.key}</h3>
             <p className="text-xs text-mist">{share.email}</p>
             <p className="mt-3 font-mono text-xl font-semibold text-live">{formatMoney(share.netUsd)}</p>
             <p className="mt-1 text-xs text-paper">Earned after 5% charge</p>
             <p className="text-xs text-mist">{formatKes(usdToKes(share.netUsd, rate))}</p>
-            <p className="mt-2 text-xs text-mist">50% split {formatMoney(share.grossUsd)}</p>
+            <p className="mt-2 text-xs text-mist">{formatSharePercent(share.shareRate)} split {formatMoney(share.grossUsd)}</p>
             <p className="text-xs text-mist">Receivers share 5% {formatMoney(share.chargeUsd)}</p>
           </Card>
         ))}
@@ -605,12 +600,7 @@ function SuperadminDayEarnings({
           No completed deposits on {formatDayLabel(selectedDay)}.
         </p>
       ) : (
-        <DayPaymentsTable
-          rows={earned.rows}
-          amountOf={amountOf}
-          atOf={atOf}
-          rate={rate}
-        />
+        <DayPaymentsTable rows={earned.rows} amountOf={amountOf} rate={rate} />
       )}
     </div>
   )
@@ -619,12 +609,10 @@ function SuperadminDayEarnings({
 function DayPaymentsTable({
   rows,
   amountOf,
-  atOf,
   rate,
 }: {
   rows: DashboardDepositRow[]
   amountOf: (row: DashboardDepositRow) => number
-  atOf: (row: DashboardDepositRow) => string
   rate: number
 }) {
   return (
@@ -634,40 +622,32 @@ function DayPaymentsTable({
           <tr>
             <th className={th}>Who paid</th>
             <th className={th}>Payment</th>
-            <th className={th}>Gross</th>
-            <th className={th}>20% fee</th>
-            <th className={th}>Net</th>
+            <th className={th}>Customer payment</th>
+            <th className={th}>Previously recorded</th>
             <th className={th}>Credited</th>
           </tr>
         </thead>
         <tbody>
           {rows.map((row) => {
-            const at = atOf(row)
             const grossKes = row.amountKes != null ? row.amountKes : usdToKes(amountOf(row), rate)
-            const kesSplit = reportingSplit(grossKes, at)
-            const usdSplit = reportingSplit(amountOf(row), at)
+            const recorded = row.feeKes
             return (
               <tr key={row.id} className="border-b border-line/60 last:border-0" data-testid="superadmin-day-payment-row">
                 <td className={td}>{row.userEmail ?? 'No email on file'}</td>
                 <td className={td}>{row.payment || 'Deposit'}</td>
                 <td className={`${td} font-mono`}>
-                  <span className="block">{formatMoney(usdSplit.gross)}</span>
-                  <span className="mt-0.5 block text-xs text-mist">{formatKes(kesSplit.gross)}</span>
+                  <span className="block">{formatMoney(amountOf(row))}</span>
+                  <span className="mt-0.5 block text-xs text-mist">{formatKes(grossKes)}</span>
                 </td>
                 <td className={td}>
-                  {kesSplit.fee > 0 ? (
+                  {recorded != null && recorded > 0 ? (
                     <span data-testid="superadmin-day-payment-retained">
-                      <span className="block font-mono">{formatMoney(usdSplit.fee)}</span>
-                      <span className="mt-0.5 block text-xs text-mist">{formatKes(kesSplit.fee)}</span>
-                      <Badge tone="warn">Retained</Badge>
+                      <span className="block font-mono">{formatKes(recorded)}</span>
+                      <span className="mt-0.5 block text-xs text-mist">Not deducted</span>
                     </span>
                   ) : (
-                    <span className="text-mist">No fee</span>
+                    <span className="text-mist">—</span>
                   )}
-                </td>
-                <td className={`${td} font-mono`}>
-                  <span className="block">{formatMoney(usdSplit.net)}</span>
-                  <span className="mt-0.5 block text-xs text-mist">{formatKes(kesSplit.net)}</span>
                 </td>
                 <td className={`${td} text-mist`}>{when(row.creditedAt ?? row.createdAt)}</td>
               </tr>

@@ -175,7 +175,6 @@ describe("Scanner → Load Prediction → Auto Trade", () => {
       ensureFeed: () => undefined,
       lastTickAt: () => 1_700_000_000_000,
       newKey: () => `key-${String((keySeq += 1)).padStart(8, "0")}`,
-      maxRetries: 2,
     });
   }
 

@@ -21,7 +21,7 @@ const { depositMethodLabel, depositService, resolveDepositProvider } = await imp
 const darajaConfig = {
   provider: 'daraja',
   enabled: true,
-  paybill: '4088285',
+  paybill: '4043291',
   kes_per_usd: 130,
   min_kes: 1600,
   max_kes: 150000,
@@ -35,16 +35,20 @@ beforeEach(() => {
 })
 
 describe('resolveDepositProvider', () => {
-  it('defaults to daraja and honours megapay labels only for parsing', () => {
+  it('always resolves to daraja', () => {
     expect(resolveDepositProvider({ provider: 'daraja' })).toBe('daraja')
-    expect(resolveDepositProvider({ provider: 'megapay' })).toBe('megapay')
+    expect(resolveDepositProvider({ provider: 'megapay' })).toBe('daraja')
     expect(resolveDepositProvider({})).toBe('daraja')
     expect(resolveDepositProvider(null)).toBe('daraja')
   })
 
   it('labels the Paybill for Daraja', () => {
-    expect(depositMethodLabel({ provider: 'daraja', paybill: '4088285' })).toBe('M-Pesa (Paybill 4088285)')
-    expect(depositMethodLabel({ provider: 'megapay', paybill: null })).toBe('M-Pesa')
+    expect(depositMethodLabel({ provider: 'daraja', paybill: '4043291' })).toBe(
+      'Phone Mart Communication · M-Pesa paybill 4043291',
+    )
+    expect(depositMethodLabel({ provider: 'daraja', paybill: null })).toBe(
+      'Phone Mart Communication · M-Pesa paybill 4043291',
+    )
   })
 })
 
@@ -57,7 +61,7 @@ describe('depositService provider selection', () => {
     const config = await depositService.getConfig()
     expect(config).toEqual({
       ok: true,
-      data: { provider: 'daraja', paybill: '4088285', enabled: true, kesPerUsd: 130, minKes: 1600, maxKes: 150000, message: null },
+      data: { provider: 'daraja', paybill: '4043291', enabled: true, kesPerUsd: 130, minKes: 1600, maxKes: 150000, message: null },
     })
     const started = await depositService.startDeposit('daraja', 1600, '254712345678')
     expect(started.ok && started.data.status).toBe('PENDING')
@@ -77,20 +81,27 @@ describe('depositService provider selection', () => {
     })
   })
 
-  it('never calls MegaPay even when start is asked for megapay', async () => {
-    responses.set('POST mpesa-deposit', pending)
-    await depositService.startDeposit('megapay', 1600, '254712345678')
-    expect(calls.map((c) => `${c.method} ${c.name}`)).toEqual(['POST mpesa-deposit'])
-  })
-
-  it('falls back to Winsoft Paybill defaults when Edge config probes fail', async () => {
+  it('falls back to Phone Mart Communication paybill defaults when Edge config probes fail', async () => {
     const config = await depositService.getConfig()
     expect(config.ok).toBe(true)
     if (!config.ok) return
     expect(config.data.enabled).toBe(true)
     expect(config.data.provider).toBe('daraja')
-    expect(config.data.paybill).toBe('4088285')
+    expect(config.data.paybill).toBe('4043291')
+    expect(depositMethodLabel(config.data)).toBe('Phone Mart Communication · M-Pesa paybill 4043291')
     expect(config.data.minKes).toBeGreaterThan(0)
     expect(config.data.maxKes).toBeGreaterThan(config.data.minKes)
+  })
+
+  it('surfaces STK start failures instead of treating them as pending', async () => {
+    responses.set('POST mpesa-deposit', {
+      error: 'M-Pesa did not send the prompt. Wait a minute and try again.',
+      deposit_id: 'd-fail',
+      status: 'FAILED',
+    })
+    const started = await depositService.startDeposit('daraja', 1600, '254712345678')
+    expect(started.ok).toBe(false)
+    if (started.ok) return
+    expect(started.error).toMatch(/did not send the prompt/)
   })
 })

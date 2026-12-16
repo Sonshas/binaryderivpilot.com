@@ -27,6 +27,10 @@ import {
 } from "@/services/deposits";
 import { realAccountShort } from "@/lib/branding";
 import { safeUserMessage } from "@/lib/safe-user-message";
+import {
+  mpesaPromptFailureMessage,
+  mpesaPromptFailureTitle,
+} from "@/domain/payments/stk-user-message";
 
 const POLL_INTERVAL_MS = 3000;
 const POLL_TIMEOUT_MS = 2 * 60 * 1000;
@@ -112,7 +116,12 @@ export function RealDepositPanel({
           result.data.status === "CANCELLED"
         ) {
           setPhase("failed");
-          setError("Payment prompt failed. Contact support for assistance.");
+          setError(
+            mpesaPromptFailureMessage(
+              result.data.failureReason,
+              result.data.status,
+            ),
+          );
           notifyRealWalletChanged();
           return;
         }
@@ -171,12 +180,7 @@ export function RealDepositPanel({
     );
     if (!result.ok) {
       setPhase("form");
-      setError(
-        safeUserMessage(
-          result.error,
-          "Payment prompt failed. Contact support for assistance.",
-        ),
-      );
+      setError(mpesaPromptFailureMessage(result.error));
       return;
     }
     setDeposit(result.data);
@@ -252,14 +256,7 @@ export function RealDepositPanel({
             the KES amount.
           </p>
           {error ? (
-            <Alert
-              tone="danger"
-              title={
-                error.toLowerCase().includes("prompt failed")
-                  ? "Payment prompt failed"
-                  : undefined
-              }
-            >
+            <Alert tone="danger" title={mpesaPromptFailureTitle(error)}>
               {error}
             </Alert>
           ) : null}
@@ -294,8 +291,14 @@ export function RealDepositPanel({
             </Alert>
           ) : null}
           {phase === "failed" ? (
-            <Alert tone="danger" title="Payment prompt failed">
-              Payment prompt failed. Contact support for assistance.
+            <Alert
+              tone="danger"
+              title={mpesaPromptFailureTitle(
+                error ?? "The M-Pesa prompt was not completed.",
+              )}
+            >
+              {error ??
+                "The M-Pesa prompt was not completed. Check your phone, then wait a minute and try again."}
             </Alert>
           ) : null}
           {phase === "timeout" ? (

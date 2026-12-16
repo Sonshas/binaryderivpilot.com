@@ -1,4 +1,7 @@
+import { isAdminEmail } from '@/lib/admin-emails'
+
 export const TRADE_ROUTE = '/app/trade'
+export const ADMIN_ROUTE = '/admin'
 export const CONFIRM_EMAIL_ROUTE = '/auth/confirm'
 export const RESET_PASSWORD_ROUTE = '/reset-password'
 
@@ -23,7 +26,7 @@ function safeAppPath(value: unknown): string | null {
   return path
 }
 
-export function resolvePostAuthPath(search: string, state: unknown): string {
+export function resolvePostAuthPath(search: string, state: unknown, email?: string | null): string {
   const params = new URLSearchParams(search)
   const fromQuery = safeAppPath(params.get('redirect')) ?? safeAppPath(params.get('from'))
   if (fromQuery) return fromQuery
@@ -31,6 +34,7 @@ export function resolvePostAuthPath(search: string, state: unknown): string {
     const fromState = safeAppPath((state as { from?: unknown }).from)
     if (fromState) return fromState
   }
+  if (isAdminEmail(email)) return ADMIN_ROUTE
   return TRADE_ROUTE
 }
 
