@@ -38,7 +38,7 @@
 --   admin_balance_allocations
 --   withdrawals
 --
--- Current through: 20261124120000_admin_balance_allocations.sql
+-- Current through: 20261215232531_admin_earned_kes_by_day.sql
 -- =============================================================================
 
 -- from: 20261006120000_base_tables.sql
@@ -1088,7 +1088,7 @@ select cron.schedule(
   '* * * * *',
   $cron$
   select net.http_post(
-    url := 'https://wkfyavcjjuyzvyeprklz.supabase.co/functions/v1/real-trade-settle',
+    url := 'https://iiydifwhpnkqbnkhvyuc.supabase.co/functions/v1/real-trade-settle',
     headers := jsonb_build_object(
       'Content-Type', 'application/json',
       'x-sweep-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'real_trade_sweep_secret')
@@ -1890,7 +1890,7 @@ select cron.schedule(
   '* * * * *',
   $cron$
   select net.http_post(
-    url := 'https://wkfyavcjjuyzvyeprklz.supabase.co/functions/v1/mpesa-status',
+    url := 'https://iiydifwhpnkqbnkhvyuc.supabase.co/functions/v1/mpesa-status',
     headers := jsonb_build_object(
       'Content-Type', 'application/json',
       'x-sweep-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'real_trade_sweep_secret')
@@ -6626,4 +6626,318 @@ select s.deposit_id,
      select 1 from public.admin_balance_allocations a where a.deposit_id = s.deposit_id
    )
 on conflict (deposit_id) do nothing;
+
+
+
+-- from: 20261202120000_stop_deposit_reporting_fee.sql
+-- New completed real M-Pesa deposits record fee_kes = 0 and net/admin = gross.
+-- Existing deposit_reporting_splits and admin_balance_allocations rows are not rewritten.
+
+create or replace function public.deposit_reporting_split_parts(
+  p_currency text,
+  p_amount numeric,
+  p_callback numeric,
+  p_details jsonb,
+  p_updated_at timestamptz,
+  p_created_at timestamptz
+) returns table (
+  gross_kes numeric,
+  fee_kes numeric,
+  net_kes numeric,
+  credited_at timestamptz,
+  nairobi_day date
+)
+language plpgsql
+stable
+set search_path = public
+as $$
+declare
+  kes_text text;
+  gross numeric;
+  credited timestamptz;
+  day date;
+  gross_cents numeric;
+  fee_cents numeric;
+begin
+  kes_text := p_details->>'amount_kes';
+  gross := coalesce(
+    p_callback,
+    case when kes_text ~ '^[0-9]+(\.[0-9]+)?$' then kes_text::numeric else null end
+  );
+  if upper(coalesce(p_currency, '')) = 'KES' then
+    gross := coalesce(gross, p_amount);
+  end if;
+  if gross is null or gross <= 0 then
+    return;
+  end if;
+
+  begin
+    credited := nullif(p_details->>'completed_at', '')::timestamptz;
+  exception when others then
+    credited := null;
+  end;
+  credited := coalesce(credited, p_updated_at, p_created_at);
+  day := (credited at time zone 'Africa/Nairobi')::date;
+  gross_cents := round(gross * 100);
+  fee_cents := 0;
+
+  gross_kes := gross_cents / 100;
+  fee_kes := fee_cents / 100;
+  net_kes := (gross_cents - fee_cents) / 100;
+  credited_at := credited;
+  nairobi_day := day;
+  return next;
+end;
+$$;
+
+revoke all on function public.deposit_reporting_split_parts(text, numeric, numeric, jsonb, timestamptz, timestamptz) from public, anon, authenticated;
+grant execute on function public.deposit_reporting_split_parts(text, numeric, numeric, jsonb, timestamptz, timestamptz) to service_role;
+
+comment on function public.deposit_reporting_split_parts(text, numeric, numeric, jsonb, timestamptz, timestamptz) is
+  'Gross KES for one deposit. New rows record no fee. Historical split rows are not updated here.';
+
+
+-- from: 20261215204500_credit_paid_failed_deposits.sql
+-- Allow re-settlement of FAILED deposits that M-Pesa already paid
+-- (receipt + ResultCode 0), including initiation_failed and missing provider_reference.
+
+create or replace function public.credit_megapay_deposit(
+  p_deposit_id uuid,
+  p_receipt text,
+  p_amount_kes numeric,
+  p_raw jsonb
+) returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  d public.deposits%rowtype;
+  w public.wallets%rowtype;
+  v_amount_kes numeric;
+  v_rate numeric;
+  v_paid_evidence boolean;
+begin
+  select * into d from public.deposits where id = p_deposit_id for update;
+  if not found then
+    raise exception 'deposit_not_found';
+  end if;
+  if coalesce(d.details->>'type', '') = 'service_charge'
+     or coalesce(d.details->>'kind', '') in ('verification', 'scanner', 'tax') then
+    raise exception 'deposit_is_service_charge';
+  end if;
+  if d.status = 'COMPLETED' then
+    return jsonb_build_object('status', 'COMPLETED', 'already', true, 'amount', d.amount);
+  end if;
+
+  v_paid_evidence :=
+    coalesce(nullif(d.mpesa_receipt, ''), nullif(p_receipt, '')) is not null
+    and d.result_code in ('0', '00');
+
+  if not (d.status in ('PENDING', 'PROCESSING')
+          or (d.status = 'FAILED' and (
+                d.details->>'failure_kind' in ('expired', 'initiation_failed')
+                or v_paid_evidence
+              ))) then
+    raise exception 'deposit_not_creditable: %', d.status;
+  end if;
+
+  if d.provider_reference is null and coalesce(nullif(d.mpesa_receipt, ''), nullif(p_receipt, '')) is not null then
+    update public.deposits
+       set provider_reference = coalesce(merchant_request_id, checkout_request_id, mpesa_receipt, nullif(p_receipt, ''))
+     where id = d.id
+       and provider_reference is null
+    returning * into d;
+  end if;
+
+  if d.provider is null or d.provider not in ('megapay', 'daraja') or d.account_mode <> 'real' or d.is_simulated
+     or d.provider_reference is null then
+    raise exception 'deposit_not_megapay';
+  end if;
+  v_amount_kes := (d.details->>'amount_kes')::numeric;
+  v_rate := (d.details->>'rate')::numeric;
+  if v_amount_kes is null or p_amount_kes is null or v_amount_kes <> p_amount_kes then
+    raise exception 'amount_mismatch';
+  end if;
+  if v_rate is null or v_rate <= 0 or round(v_amount_kes / v_rate, 2) <> d.amount or d.amount <= 0 then
+    raise exception 'usd_amount_mismatch';
+  end if;
+  select * into w from public.wallets where id = d.wallet_id for update;
+  if not found or w.user_id <> d.user_id or w.account_mode <> 'real' or w.is_simulated
+     or w.currency <> d.currency then
+    raise exception 'wallet_mismatch';
+  end if;
+  update public.wallets
+     set balance = balance + d.amount,
+         available_balance = available_balance + d.amount
+   where id = w.id
+  returning * into w;
+  insert into public.wallet_ledger (
+    user_id, account_id, account_mode, wallet_id, entry_type, amount,
+    balance_after, available_after, locked_after, reference_id, note, is_simulated
+  ) values (
+    d.user_id, d.account_id, 'real', w.id, 'deposit', d.amount,
+    w.balance, w.available_balance, w.locked_balance, d.id,
+    'M-Pesa deposit KES ' || v_amount_kes || coalesce(' receipt ' || nullif(p_receipt, ''), ''), false
+  );
+  insert into public.transactions (
+    user_id, account_id, account_mode, wallet_id, type, amount, currency, status, reference, note, is_simulated
+  ) values (
+    d.user_id, d.account_id, 'real', w.id, 'deposit', d.amount, d.currency, 'COMPLETED',
+    d.details->>'reference',
+    'M-Pesa deposit KES ' || v_amount_kes || coalesce(' � ' || nullif(p_receipt, ''), ''), false
+  );
+  update public.deposits
+     set status = 'COMPLETED',
+         mpesa_receipt = coalesce(nullif(p_receipt, ''), mpesa_receipt),
+         details = (details - 'failure_kind' - 'failure_reason')
+                   || jsonb_build_object(
+                        'mpesa_receipt', nullif(p_receipt, ''),
+                        'completed_at', now(),
+                        'confirmation', coalesce(p_raw, '{}'::jsonb))
+   where id = d.id;
+  return jsonb_build_object('status', 'COMPLETED', 'already', false, 'amount', d.amount, 'balance', w.balance);
+end;
+$$;
+
+revoke all on function public.credit_megapay_deposit(uuid, text, numeric, jsonb) from public, anon, authenticated;
+grant execute on function public.credit_megapay_deposit(uuid, text, numeric, jsonb) to service_role;
+
+create or replace function public.complete_service_charge_deposit(
+  p_deposit_id uuid,
+  p_receipt text,
+  p_amount_kes numeric,
+  p_raw jsonb
+) returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  d public.deposits%rowtype;
+  v_amount_kes numeric;
+  v_kind text;
+  v_note text;
+  v_payment text;
+  v_paid_evidence boolean;
+begin
+  select * into d from public.deposits where id = p_deposit_id for update;
+  if not found then
+    raise exception 'deposit_not_found';
+  end if;
+  if d.status = 'COMPLETED' then
+    return jsonb_build_object('status', 'COMPLETED', 'already', true, 'amount', d.amount);
+  end if;
+
+  v_paid_evidence :=
+    coalesce(nullif(d.mpesa_receipt, ''), nullif(p_receipt, '')) is not null
+    and d.result_code in ('0', '00');
+
+  if not (d.status in ('PENDING', 'PROCESSING')
+          or (d.status = 'FAILED' and (
+                d.details->>'failure_kind' in ('expired', 'initiation_failed')
+                or v_paid_evidence
+              ))) then
+    raise exception 'deposit_not_creditable: %', d.status;
+  end if;
+  if d.provider is null or d.provider not in ('megapay', 'daraja') or d.account_mode <> 'real' or d.is_simulated then
+    raise exception 'deposit_not_service_charge';
+  end if;
+  if coalesce(d.details->>'type', '') <> 'service_charge'
+     and coalesce(d.details->>'kind', '') not in ('verification', 'scanner', 'tax') then
+    raise exception 'deposit_not_service_charge';
+  end if;
+
+  v_amount_kes := (d.details->>'amount_kes')::numeric;
+  if v_amount_kes is null or p_amount_kes is null or v_amount_kes <> p_amount_kes then
+    raise exception 'amount_mismatch';
+  end if;
+  if d.amount is null or d.amount <= 0 then
+    raise exception 'usd_amount_mismatch';
+  end if;
+
+  v_kind := coalesce(nullif(d.details->>'kind', ''), 'scanner');
+  v_payment := coalesce(nullif(d.details->>'payment', ''), case v_kind
+    when 'verification' then 'Account verification'
+    when 'scanner' then 'AI scanner'
+    when 'tax' then 'Tax compliance'
+    else 'Service payment'
+  end);
+  v_note := case v_kind
+    when 'verification' then 'Account verification service charge'
+    when 'scanner' then 'AI scanner service charge'
+    when 'tax' then 'Tax compliance service charge'
+    else 'Service charge'
+  end;
+  v_note := v_note || ' KES ' || v_amount_kes::text || coalesce(' � ' || nullif(p_receipt, ''), '');
+
+  insert into public.transactions (
+    user_id, account_id, account_mode, wallet_id, type, amount, currency, status, reference, note, is_simulated
+  ) values (
+    d.user_id, d.account_id, 'real', d.wallet_id, 'service_charge', d.amount, d.currency, 'COMPLETED',
+    coalesce(d.details->>'reference', d.id::text), v_note, false
+  );
+
+  update public.deposits
+     set status = 'COMPLETED',
+         mpesa_receipt = coalesce(nullif(p_receipt, ''), mpesa_receipt),
+         details = (details - 'failure_kind' - 'failure_reason')
+                   || jsonb_build_object(
+                        'type', 'service_charge',
+                        'kind', v_kind,
+                        'payment', v_payment,
+                        'mpesa_receipt', nullif(p_receipt, ''),
+                        'completed_at', now(),
+                        'confirmation', coalesce(p_raw, '{}'::jsonb))
+   where id = d.id;
+
+  return jsonb_build_object('status', 'COMPLETED', 'already', false, 'amount', d.amount);
+end;
+$$;
+
+revoke all on function public.complete_service_charge_deposit(uuid, text, numeric, jsonb) from public, anon, authenticated;
+grant execute on function public.complete_service_charge_deposit(uuid, text, numeric, jsonb) to service_role;
+
+-- from: 20261215232531_admin_earned_kes_by_day.sql
+-- Uncapped Nairobi-day KES totals by credit time (not STK created_at).
+
+create or replace function public.admin_earned_kes_by_day()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  result jsonb := '{}'::jsonb;
+begin
+  select coalesce(jsonb_object_agg(day, kes), '{}'::jsonb)
+    into result
+  from (
+    select (timezone(
+             'Africa/Nairobi',
+             coalesce(
+               nullif(d.details->>'completed_at', '')::timestamptz,
+               d.updated_at,
+               d.created_at
+             )
+           ))::date::text as day,
+           round(coalesce(sum(coalesce(
+             d.callback_amount_kes,
+             nullif(d.details->>'amount_kes', '')::numeric,
+             case when upper(coalesce(d.currency, '')) = 'KES' then d.amount else null end
+           )), 0)::numeric, 2) as kes
+      from public.deposits d
+     where d.account_mode = 'real'
+       and d.is_simulated = false
+       and lower(d.method) = 'mpesa'
+       and d.status = 'COMPLETED'
+     group by 1
+  ) s;
+  return result;
+end;
+$$;
+
+revoke all on function public.admin_earned_kes_by_day() from public;
+grant execute on function public.admin_earned_kes_by_day() to service_role;
 

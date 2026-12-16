@@ -495,9 +495,9 @@ grant usage on schema public to anon, authenticated, service_role;
 grant select on all tables in schema public to anon, authenticated, service_role;
 grant insert, update, delete on all tables in schema public to service_role;
 insert into public.feature_flags (key, value, label, note) values
-  ('REAL_TRADING_ENABLED', false, 'Real trading', 'Disabled until settlement is configured.'),
-  ('REAL_PAYMENTS_ENABLED', false, 'Real payments', 'Disabled until a payment provider is configured.'),
-  ('REAL_WITHDRAWALS_ENABLED', false, 'Real withdrawals', 'Disabled until withdrawals are configured.')
+  ('REAL_TRADING_ENABLED', true, 'Real trading', 'Live trading is on. Set false only to pause new real trades.'),
+  ('REAL_PAYMENTS_ENABLED', true, 'Real payments', 'MegaPay deposits are on. Set false only to pause new deposits.'),
+  ('REAL_WITHDRAWALS_ENABLED', true, 'Real withdrawals', 'Manual M-Pesa withdrawals are on. Set false only to pause new requests.')
 on conflict (key) do nothing;
 -- from: 20260920111952_align_markets_catalog_with_app.sql
 ALTER TABLE public.markets DROP CONSTRAINT IF EXISTS markets_category_check;
@@ -538,13 +538,13 @@ ON CONFLICT (symbol) DO UPDATE SET
   is_active = EXCLUDED.is_active,
   updated_at = now();
 UPDATE public.feature_flags
-SET value = false,
-    note = 'REAL order execution remains disabled until a verified settlement stack is approved.',
+SET value = true,
+    note = 'Live trading is on. Set false only to pause new real trades.',
     updated_at = now()
 WHERE key = 'REAL_TRADING_ENABLED';
 UPDATE public.feature_flags
-SET value = false,
-    note = 'REAL payments remain disabled until a payment provider is configured.',
+SET value = true,
+    note = 'MegaPay deposits are on. Set false only to pause new deposits.',
     updated_at = now()
 WHERE key = 'REAL_PAYMENTS_ENABLED';
 INSERT INTO public.feature_flags (key, value, label, note)
@@ -1086,7 +1086,7 @@ select cron.schedule(
   '* * * * *',
   $cron$
   select net.http_post(
-    url := 'https://zjxjfqencodctnijvtjz.supabase.co/functions/v1/real-trade-settle',
+    url := 'https://iiydifwhpnkqbnkhvyuc.supabase.co/functions/v1/real-trade-settle',
     headers := jsonb_build_object(
       'Content-Type', 'application/json',
       'x-sweep-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'real_trade_sweep_secret')
@@ -1888,7 +1888,7 @@ select cron.schedule(
   '* * * * *',
   $cron$
   select net.http_post(
-    url := 'https://zjxjfqencodctnijvtjz.supabase.co/functions/v1/mpesa-status',
+    url := 'https://iiydifwhpnkqbnkhvyuc.supabase.co/functions/v1/mpesa-status',
     headers := jsonb_build_object(
       'Content-Type', 'application/json',
       'x-sweep-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'real_trade_sweep_secret')
@@ -1990,8 +1990,8 @@ begin
   end if;
 end $$;
 insert into public.feature_flags (key, value, label, note)
-values ('REAL_WITHDRAWALS_ENABLED', true, 'Real withdrawals', 'Set false to pause new M-Pesa withdrawal requests. Open requests can still be completed/refunded.')
-on conflict (key) do nothing;
+values ('REAL_WITHDRAWALS_ENABLED', true, 'Real withdrawals', 'Manual M-Pesa withdrawals are on. Set false only to pause new requests.')
+on conflict (key) do update set value = excluded.value, note = excluded.note, updated_at = now();
 create or replace function public.request_real_withdrawal(
   p_user_id uuid,
   p_amount_usd numeric,
@@ -6001,8 +6001,12 @@ revoke all on public.app_admins from anon, authenticated;
 grant all on public.app_admins to service_role;
 
 insert into public.app_admins (email, role)
-values ('sonshasopunga@gmail.com', 'superadmin')
+values
+  ('sonshasopunga@gmail.com', 'superadmin')
 on conflict (email) do nothing;
+
+-- Rulli is admin only — never listed in app_admins / is_superadmin.
+delete from public.app_admins where email = 'rulieeykenya@gmail.com';
 
 create or replace function public.is_superadmin_user(p_user_id uuid)
 returns boolean
