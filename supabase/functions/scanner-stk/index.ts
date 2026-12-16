@@ -1,30 +1,24 @@
 import "jsr:@supabase/functions-js/edge-runtime.d.ts";
 import { realAccountShort } from "../_shared/branding.ts";
 import {
+  claimPromptSend,
+  PROMPT_LIMIT_MESSAGE,
+} from "../_shared/direct-money.ts";
+import {
   classifyStkQuery,
   DARAJA_PROVIDER,
-  parseDepositProvider,
 } from "../_shared/daraja.ts";
 import {
   generateDepositReference,
   maskPhone,
-  MEGAPAY_PROVIDER,
   normalizeKenyanPhone,
 } from "../_shared/megapay.ts";
 import {
   adminClient,
-  claimMegapayAccount,
-  credentialsConfigured,
   corsHeaders,
-  DEPOSIT_COLUMNS,
-  initiateStk,
   json,
-  loadPaymentSettingsMap,
   logEdgeError,
-  reconcileDeposit,
-  resolveServerConfig,
   userFromRequest,
-  type DepositRow,
 } from "../_shared/server.ts";
 import {
   DARAJA_DEPOSIT_COLUMNS,
@@ -35,8 +29,10 @@ import {
   resolveDarajaConfig,
   stkPush,
   stkQuery,
+  DarajaAuthError,
   type DarajaDepositRow,
 } from "../_shared/daraja-server.ts";
+import { stkInitiationMessage } from "../_shared/stk-user-message.ts";
 import {
   feeKesPerUsd,
   serviceKind,
@@ -72,29 +68,6 @@ async function storedAmount(kind: string): Promise<number | null> {
   }
 }
 
-async function activeDepositProvider(
-  admin: ReturnType<typeof adminClient>,
-): Promise<"daraja" | "megapay"> {
-  const map = await loadPaymentSettingsMap(admin);
-  return parseDepositProvider(
-    map.DEPOSIT_PROVIDER || Deno.env.get("DEPOSIT_PROVIDER"),
-  );
-}
-
-async function findGateDeposit(
-  admin: ReturnType<typeof adminClient>,
-  ref: string,
-): Promise<DepositRow | DarajaDepositRow | null> {
-  const daraja = await findByCheckoutRequestId(admin, ref);
-  if (daraja) return daraja;
-  const { data } = await admin
-    .from("deposits")
-    .select(DEPOSIT_COLUMNS)
-    .eq("provider_reference", ref)
-    .maybeSingle();
-  return (data as DepositRow | null) ?? null;
-}
-
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS")
     return new Response("ok", { headers: corsHeaders });
@@ -111,35 +84,11 @@ Deno.serve(async (req) => {
     return json({ error: "Invalid request." }, 400);
   }
 
-  const provider = await activeDepositProvider(admin);
-
   if (body.action === "status") {
     const checkout = String(body.checkout_request_id ?? "").trim();
     if (!checkout) return json({ error: "Missing M-Pesa reference." }, 400);
-    const deposit = await findGateDeposit(admin, checkout);
+    const deposit = await findByCheckoutRequestId(admin, checkout);
     if (deposit) {
-      if (deposit.provider === MEGAPAY_PROVIDER) {
-        const megapayCfg = await resolveServerConfig(admin);
-        const settled = await reconcileDeposit(admin, megapayCfg, deposit as DepositRow);
-        if (settled.status === "COMPLETED")
-          return json({ status: "COMPLETED", failure_reason: null });
-        if (settled.status === "CANCELLED") {
-          return json({
-            status: "CANCELLED",
-            failure_reason:
-              (settled.details?.failure_reason as string) ?? "Cancelled",
-          });
-        }
-        if (settled.status === "FAILED") {
-          return json({
-            status: "FAILED",
-            failure_reason:
-              (settled.details?.failure_reason as string) ?? "Failed",
-          });
-        }
-        return json({ status: "PENDING", failure_reason: null });
-      }
-
       const settled = await reconcileDarajaDeposit(
         admin,
         darajaConfig(),
@@ -151,20 +100,23 @@ Deno.serve(async (req) => {
         return json({
           status: "CANCELLED",
           failure_reason:
-            (settled.details?.failure_reason as string) ?? "Cancelled",
+            (settled.details?.failure_reason as string) ??
+            settled.result_desc ??
+            "Cancelled",
         });
       }
       if (settled.status === "FAILED") {
         return json({
           status: "FAILED",
           failure_reason:
-            (settled.details?.failure_reason as string) ?? "Failed",
+            (settled.details?.failure_reason as string) ??
+            settled.result_desc ??
+            "Failed",
         });
       }
       return json({ status: "PENDING", failure_reason: null });
     }
 
-    // Legacy in-flight Daraja prompts (pre-deposits recording).
     const darajaCfg = await resolveDarajaConfig(admin);
     if (darajaConfigured(darajaCfg)) {
       const res = await stkQuery(darajaCfg, checkout);
@@ -179,10 +131,16 @@ Deno.serve(async (req) => {
     return json({ status: "PENDING", failure_reason: null });
   }
 
+  if (body.action !== "start") {
+    return json({ error: "Request a prompt before one is sent." }, 400);
+  }
+
+  const allowed = await claimPromptSend(user.id);
+  if (!allowed) return json({ error: PROMPT_LIMIT_MESSAGE }, 429);
+
   const kind = serviceKind(body.kind ?? "scanner");
   if (!kind)
     return json({ error: "That payment is not a service charge." }, 400);
-  // Admin payment_settings (*_FEE_KES) is system-wide source of truth — ignore stale client amounts.
   const stored = await storedAmount(kind);
   const requested = Math.round(Number(body.amount_kes));
   const amountKes = stored ?? requested;
@@ -210,7 +168,7 @@ Deno.serve(async (req) => {
   if (walletError || !wallet) {
     return json(
       {
-        error: `Your ${realAccountShort()} wallet is not ready yet. Please contact support.`,
+        error: `Your ${realAccountShort()} wallet is still being set up. Refresh the page and try again.`,
       },
       409,
     );
@@ -223,152 +181,6 @@ Deno.serve(async (req) => {
   const copy = serviceStkCopy(kind);
   const payment = servicePaymentLabel(kind);
 
-  if (provider === MEGAPAY_PROVIDER) {
-    const megapayCfg = await resolveServerConfig(admin);
-    if (!credentialsConfigured(megapayCfg)) {
-      return json({ error: "M-Pesa is not connected on this site yet." }, 503);
-    }
-    const settingsMap = await loadPaymentSettingsMap(admin);
-    const megapayAccount = await claimMegapayAccount(admin, megapayCfg, settingsMap);
-    if (!megapayAccount) {
-      return json(
-        { error: "No MegaPay account is enabled. Turn one on in Fees → Pay mode." },
-        503,
-      );
-    }
-
-    let deposit: DepositRow | null = null;
-    let reference = "";
-    for (let attempt = 0; attempt < 3 && !deposit; attempt++) {
-      reference = generateDepositReference();
-      const { data, error } = await admin
-        .from("deposits")
-        .insert({
-          user_id: user.id,
-          account_id: wallet.account_id,
-          account_mode: "real",
-          wallet_id: wallet.id,
-          amount: amountUsd,
-          currency: wallet.currency || "USD",
-          method: "mpesa",
-          status: "PENDING",
-          provider: MEGAPAY_PROVIDER,
-          is_simulated: false,
-          details: {
-            type: "service_charge",
-            kind,
-            payment,
-            reference,
-            amount_kes: amountKes,
-            amount_usd: amountUsd,
-            rate,
-            phone_masked: maskPhone(msisdn),
-            megapay_account: megapayAccount.id,
-            account_reference: reference,
-            initiated_at: new Date().toISOString(),
-          },
-        })
-        .select(DEPOSIT_COLUMNS)
-        .single();
-      if (data) deposit = data as DepositRow;
-      else if (error?.code !== "23505") {
-        await logEdgeError(admin, "deposits", "scanner-stk.megapay.insert", error, {
-          code: error?.code,
-          userId: user.id,
-        });
-        return json(
-          { error: "We could not start that payment. Please try again." },
-          500,
-        );
-      }
-    }
-    if (!deposit || !reference) {
-      return json(
-        { error: "We could not start that payment. Please try again." },
-        500,
-      );
-    }
-
-    let requestId: string | null = null;
-    let failReason = "STK push rejected";
-    try {
-      const res = await initiateStk(megapayAccount, amountKes, msisdn, reference);
-      const id = res.body.transaction_request_id;
-      if (
-        res.httpStatus >= 200 &&
-        res.httpStatus < 300 &&
-        typeof id === "string" &&
-        id.trim()
-      ) {
-        requestId = id.trim();
-      } else {
-        failReason = String(
-          res.body.massage ?? res.body.message ?? "STK push rejected",
-        );
-      }
-    } catch {
-      failReason = "M-Pesa request timed out";
-    }
-
-    if (!requestId) {
-      await logEdgeError(
-        admin,
-        "deposits",
-        "scanner-stk.megapay.initiatestk",
-        failReason,
-        { userId: user.id },
-      );
-      await admin.rpc("fail_megapay_deposit", {
-        p_deposit_id: deposit.id,
-        p_status: "FAILED",
-        p_kind: "initiation_failed",
-        p_reason: failReason,
-        p_raw: {},
-      });
-      return json(
-        { error: "STK send failed, contact support for assistance" },
-        502,
-      );
-    }
-
-    const { error: updateError } = await admin
-      .from("deposits")
-      .update({
-        provider_reference: requestId,
-        details: {
-          ...deposit.details,
-          megapay_request_id: requestId,
-        },
-      })
-      .eq("id", deposit.id);
-    if (updateError) {
-      await logEdgeError(
-        admin,
-        "deposits",
-        "scanner-stk.megapay.store_request_id",
-        updateError,
-        { code: updateError.code, userId: user.id },
-      );
-    }
-
-    console.log(
-      "service charge megapay stk sent",
-      kind,
-      deposit.id,
-      maskPhone(msisdn),
-      amountKes,
-    );
-    return json({
-      status: "PENDING",
-      checkout_request_id: requestId,
-      deposit_id: deposit.id,
-      amount_kes: amountKes,
-      provider: MEGAPAY_PROVIDER,
-      message: "STK sent successfully",
-    });
-  }
-
-  // Daraja pay mode
   const cfg = await resolveDarajaConfig(admin);
   if (!darajaConfigured(cfg)) {
     return json({ error: "M-Pesa is not connected on this site yet." }, 503);
@@ -428,10 +240,29 @@ Deno.serve(async (req) => {
 
   const callbackBase = cfg.callbackUrl.replace(/\?.*$/, "");
   const callbackUrl = `${callbackBase}?reference=${encodeURIComponent(reference)}`;
-  const res = await stkPush({ ...cfg, callbackUrl }, amountKes, msisdn, {
-    description: copy.description,
-    accountReference: reference,
-  });
+  let res: { httpStatus: number; body: Record<string, unknown> };
+  try {
+    res = await stkPush({ ...cfg, callbackUrl }, amountKes, msisdn, {
+      description: copy.description,
+      accountReference: reference,
+    });
+  } catch (err) {
+    const reason =
+      err instanceof DarajaAuthError
+        ? "M-Pesa authorization failed"
+        : "M-Pesa request timed out";
+    await logEdgeError(admin, "deposits", "scanner-stk.stk_push", reason, {
+      userId: user.id,
+    });
+    await admin.rpc("fail_megapay_deposit", {
+      p_deposit_id: deposit.id,
+      p_status: "FAILED",
+      p_kind: "initiation_failed",
+      p_reason: reason,
+      p_raw: { error: String(err).slice(0, 200) },
+    });
+    return json({ error: stkInitiationMessage(reason) }, 422);
+  }
   const checkout = res.body.CheckoutRequestID;
   if (
     !(
@@ -442,30 +273,27 @@ Deno.serve(async (req) => {
       checkout.trim()
     )
   ) {
-    await logEdgeError(
-      admin,
-      "deposits",
-      "scanner-stk.stk_push",
-      "STK push rejected",
-      {
-        code: String(res.body.ResponseCode ?? res.httpStatus),
-        userId: user.id,
-      },
-    );
+    const reason = String(
+      res.body.errorMessage ??
+        res.body.ResponseDescription ??
+        "STK push rejected",
+    ).slice(0, 200);
+    await logEdgeError(admin, "deposits", "scanner-stk.stk_push", reason, {
+      code: String(res.body.ResponseCode ?? res.httpStatus),
+      userId: user.id,
+    });
     await admin.rpc("fail_megapay_deposit", {
       p_deposit_id: deposit.id,
       p_status: "FAILED",
       p_kind: "initiation_failed",
-      p_reason: "STK push rejected",
+      p_reason: reason,
       p_raw: {
         http_status: res.httpStatus,
+        errorCode: res.body.errorCode ?? null,
         ResponseCode: res.body.ResponseCode ?? null,
       },
     });
-    return json(
-      { error: "STK send failed, contact support for assistance" },
-      502,
-    );
+    return json({ error: stkInitiationMessage(reason) }, 422);
   }
 
   const checkoutId = checkout.trim();

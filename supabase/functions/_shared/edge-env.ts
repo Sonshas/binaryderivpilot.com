@@ -3,16 +3,11 @@
  * Deno.env.toObject() omits them, which made every deposit look unconfigured.
  */
 const PAYMENT_ENV_KEYS = [
-  "MEGAPAY_EMAIL",
-  "MEGAPAY_EMAIL_WINSOFT",
-  "MEGAPAY_EMAIL_VAST",
-  "MEGAPAY_API_KEY",
-  "MEGAPAY_API_KEY_WINSOFT",
-  "MEGAPAY_API_KEY_VAST",
+  "KES_PER_USD",
+  "DEPOSIT_MIN_KES",
+  "DEPOSIT_MAX_KES",
   "MEGAPAY_MIN_KES",
   "MEGAPAY_MAX_KES",
-  "KES_PER_USD",
-  "VAST_WEBHOOK_URL",
   "DEPOSIT_PROVIDER",
   "MPESA_SHORTCODE",
   "MPESA_PASSKEY",

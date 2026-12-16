@@ -16,7 +16,9 @@ let poolUrl = "";
 // Newer eu-west-1 projects land on aws-0; older ones used aws-1.
 const POOLER_HOSTS = [
   (Deno.env.get("SUPABASE_POOLER_HOST") ?? "").trim(),
-  // Prefer aws-0: aws-1 returns ENOTFOUND for this project's pooler tenant.
+  // Current project lives in eu-west-3 (Paris); keep the old eu-west-1 hosts as fallback.
+  "aws-0-eu-west-3.pooler.supabase.com",
+  "aws-1-eu-west-3.pooler.supabase.com",
   "aws-0-eu-west-1.pooler.supabase.com",
   "aws-1-eu-west-1.pooler.supabase.com",
 ].filter(Boolean);
@@ -54,8 +56,6 @@ export function databaseUrlCandidates(): string[] {
     const hosts = [
       configuredHost,
       ...POOLER_HOSTS,
-      "aws-0-eu-west-1.pooler.supabase.com",
-      "aws-1-eu-west-1.pooler.supabase.com",
     ].filter(Boolean);
     // Exact env URL first (whatever port/host Supabase issued).
     push(raw);
@@ -130,6 +130,33 @@ export async function serviceRestGet(
     throw new Error(`rest ${response.status} ${text.replace(/\s+/g, " ").slice(0, 100)}`);
   }
   return await response.json();
+}
+
+/** Exact row count via PostgREST Content-Range (no full table download). */
+export async function serviceRestExactCount(
+  pathAndQuery: string,
+  timeoutMs = 8_000,
+): Promise<number> {
+  const { url, key } = serviceRestAuth();
+  const sep = pathAndQuery.includes("?") ? "&" : "?";
+  const response = await fetch(`${url}/rest/v1/${pathAndQuery}${sep}limit=1`, {
+    headers: {
+      apikey: key,
+      Authorization: `Bearer ${key}`,
+      Accept: "application/json",
+      Prefer: "count=exact",
+      Range: "0-0",
+    },
+    signal: AbortSignal.timeout(Math.max(1_000, timeoutMs)),
+  });
+  if (!response.ok) {
+    const text = await response.text();
+    throw new Error(`rest ${response.status} ${text.replace(/\s+/g, " ").slice(0, 100)}`);
+  }
+  const total = (response.headers.get("content-range") ?? "").split("/")[1];
+  const n = Number(total);
+  if (!Number.isFinite(n) || n < 0) throw new Error("rest count");
+  return Math.trunc(n);
 }
 
 /** Service-role write through PostgREST. Prefer this over pooler opens from Edge. */

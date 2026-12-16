@@ -223,6 +223,42 @@ export async function saveMegapayCursor(accountId: string): Promise<void> {
   );
 }
 
+export const PROMPT_LIMIT_MESSAGE =
+  "You can only receive two payment prompts per minute. Please wait and try again.";
+
+/** Reserves one of the two M-Pesa prompts this user may receive in a minute. */
+export async function claimPromptSend(userId: string): Promise<boolean> {
+  const rows = await runDirect(
+    (sql) =>
+      sql<{ ok: boolean }[]>`
+        select public.claim_prompt_send(${userId}::uuid) as ok
+      `,
+    3000,
+  );
+  return rows[0]?.ok === true;
+}
+
+export async function countRecentPendingDeposits(
+  userId: string,
+  provider: string,
+  sinceIso: string,
+): Promise<number> {
+  const rows = await runDirect(
+    (sql) => sql<Row[]>`
+      select count(*)::int as n
+        from public.deposits
+       where user_id = ${userId}::uuid
+         and provider = ${provider}
+         and status = 'PENDING'
+         and created_at >= ${sinceIso}::timestamptz
+         and coalesce(details->>'type', '') <> 'service_charge'
+         and coalesce(details->>'kind', '') not in ('scanner', 'verification', 'tax')
+    `,
+    4000,
+  );
+  return Number(rows[0]?.n ?? 0) || 0;
+}
+
 export async function insertPendingDeposit(input: {
   userId: string;
   accountId: string;
@@ -230,7 +266,9 @@ export async function insertPendingDeposit(input: {
   amountUsd: number;
   currency: string;
   details: Record<string, unknown>;
+  provider?: string;
 }): Promise<Row> {
+  const provider = input.provider?.trim() || "megapay";
   const rows = await runDirect(
     (sql) => sql<Row[]>`
       insert into public.deposits (
@@ -245,7 +283,7 @@ export async function insertPendingDeposit(input: {
         ${input.currency},
         'mpesa',
         'PENDING',
-        'megapay',
+        ${provider},
         false,
         ${sql.json(input.details)}
       )
@@ -256,6 +294,24 @@ export async function insertPendingDeposit(input: {
   const row = rows[0];
   if (!row) throw new Error("deposit_insert_empty");
   return rowOut(row, ["created_at"]);
+}
+
+export async function storeDarajaCheckout(
+  depositId: string,
+  checkoutId: string,
+  merchantId: string | null,
+): Promise<void> {
+  await runDirect(
+    (sql) => sql`
+      update public.deposits
+         set provider_reference = ${checkoutId},
+             checkout_request_id = ${checkoutId},
+             merchant_request_id = ${merchantId},
+             updated_at = now()
+       where id = ${depositId}::uuid
+    `,
+    4000,
+  );
 }
 
 export async function storeDepositRequestId(

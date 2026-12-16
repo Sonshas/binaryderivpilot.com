@@ -22,17 +22,6 @@ export const PAY_MODES: readonly PayMode[] = [
       'MPESA_ACCOUNT_REFERENCE',
     ],
   },
-  {
-    id: 'megapay',
-    label: 'MegaPay',
-    detail: 'MegaPay M-Pesa STK.',
-    envKeys: [
-      'DEPOSIT_PROVIDER',
-      'MEGAPAY_API_KEY_WINSOFT',
-      'MEGAPAY_API_KEY_VAST',
-      'MEGAPAY_EMAIL',
-    ],
-  },
 ]
 
 export function isPayMode(value: string | undefined | null): value is DepositProvider {

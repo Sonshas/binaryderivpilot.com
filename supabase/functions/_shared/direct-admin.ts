@@ -120,10 +120,26 @@ function userCountsFromRow(row: SqlRow | undefined): UserPeriodCounts {
   };
 }
 
+function roundKes(value: number): number {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
+}
+
+function earnedKesByDayFromRows(rows: SqlRow[]): Record<string, number> {
+  const days: Record<string, number> = {};
+  for (const row of rows) {
+    const day = typeof row.day === "string" ? row.day : row.day != null ? String(row.day) : "";
+    const kes = money(row.kes);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || !(kes > 0)) continue;
+    days[day] = roundKes((days[day] ?? 0) + kes);
+  }
+  return days;
+}
+
 function sourcesFromRows(
   depositRows: SqlRow[],
   profileRows: SqlRow[],
   userCounts: UserPeriodCounts,
+  earnedKesByDay: Record<string, number> = {},
 ) {
   const profiles = profileRows.map(mapProfile).filter((row) => row.id);
   const authUsers = profileRows.map((row) =>
@@ -139,6 +155,7 @@ function sourcesFromRows(
     profiles,
     deposits: depositRows.map(mapDeposit).filter((row) => row.id && row.user_id),
     userCounts,
+    earnedKesByDay,
   };
 }
 
@@ -193,7 +210,9 @@ async function loadAdminDashboardSourcesRest() {
   const restMs = 8_000;
   const [depositRows, profileRows, userCounts] = await Promise.all([
     serviceRestGet(
-      `deposits?select=id,user_id,amount,currency,status,provider,method,mpesa_receipt,callback_amount_kes,details,created_at,updated_at,is_simulated,account_mode,deposit_reporting_splits(gross_kes,fee_kes,net_kes)&account_mode=eq.real&is_simulated=eq.false&method=ilike.mpesa&status=eq.COMPLETED&order=created_at.desc&limit=${DEPOSIT_CAP}`,
+      // updated_at tracks completion more closely than created_at, so late
+      // settlements of old STK rows stay inside DEPOSIT_CAP.
+      `deposits?select=id,user_id,amount,currency,status,provider,method,mpesa_receipt,callback_amount_kes,details,created_at,updated_at,is_simulated,account_mode,deposit_reporting_splits(gross_kes,fee_kes,net_kes)&account_mode=eq.real&is_simulated=eq.false&method=ilike.mpesa&status=eq.COMPLETED&order=updated_at.desc&limit=${DEPOSIT_CAP}`,
       restMs,
     ).then(rowsFromRest),
     serviceRestGet(
@@ -247,8 +266,36 @@ async function loadAdminDashboardSourcesSql() {
          and d.is_simulated = false
          and lower(d.method) = 'mpesa'
          and d.status = 'COMPLETED'
-       order by d.created_at desc
+       order by coalesce(
+                 nullif(d.details->>'completed_at', '')::timestamptz,
+                 d.updated_at,
+                 d.created_at
+               ) desc nulls last
        limit ${DEPOSIT_CAP}
+    `;
+    // Day totals must not depend on DEPOSIT_CAP / created_at order. Late
+    // settlements of old STK rows belong on the Nairobi credit day.
+    const earnedDayRows = await sql<SqlRow[]>`
+      select (timezone(
+               'Africa/Nairobi',
+               coalesce(
+                 nullif(d.details->>'completed_at', '')::timestamptz,
+                 d.updated_at,
+                 d.created_at
+               )
+             ))::date::text as day,
+             coalesce(sum(coalesce(
+               d.callback_amount_kes,
+               nullif(d.details->>'amount_kes', '')::numeric,
+               case when upper(coalesce(d.currency, '')) = 'KES' then d.amount else null end
+             )), 0)::float8 as kes
+        from public.deposits d
+       where d.account_mode = 'real'
+         and d.is_simulated = false
+         and lower(d.method) = 'mpesa'
+         and d.status = 'COMPLETED'
+       group by 1
+       order by 1
     `;
     const countRows = await sql<SqlRow[]>`
       select count(*)::int as lifetime,
@@ -277,7 +324,12 @@ async function loadAdminDashboardSourcesSql() {
     if (!profileRows.length && !depositRows.length) {
       throw new Error("empty overview");
     }
-    return sourcesFromRows(depositRows, profileRows, userCountsFromRow(countRows[0]));
+    return sourcesFromRows(
+      depositRows,
+      profileRows,
+      userCountsFromRow(countRows[0]),
+      earnedKesByDayFromRows(earnedDayRows),
+    );
   }, 10_000);
 }
 
@@ -291,6 +343,8 @@ export async function loadAdminDashboardSources(): Promise<{
   profiles: PublicUserSource[];
   deposits: DepositSource[];
   userCounts: UserPeriodCounts;
+  /** Nairobi calendar day → customer-paid KES, by credit time (not STK created_at). */
+  earnedKesByDay: Record<string, number>;
 }> {
   try {
     return await loadAdminDashboardSourcesSql();

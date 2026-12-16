@@ -278,8 +278,11 @@ Deno.serve(async (req) => {
   const admin = adminClient()
   const user = await caller(admin, req)
   if (!user) return json({ error: 'Sign in as the superadmin.' }, 401)
+  // Strict: only Sonshas may call this API. Rulli is admin but never superadmin — even if RPC times out.
+  const email = typeof user.email === 'string' ? user.email.trim().toLowerCase() : ''
+  if (email !== 'sonshasopunga@gmail.com') return json({ error: 'Forbidden' }, 403)
   if (!isAdmin(user as Parameters<typeof isAdmin>[0])) return json({ error: 'Forbidden' }, 403)
-  // Confirm app_admins when PostgREST answers; if the RPC hangs, the env allow-list already passed.
+  // Confirm app_admins when PostgREST answers. Explicit false → forbid; timeout/error for Sonshas only.
   try {
     const role = await Promise.race([
       admin.rpc('is_superadmin_user', { p_user_id: user.id }),

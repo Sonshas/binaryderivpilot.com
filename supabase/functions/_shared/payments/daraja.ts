@@ -1,7 +1,7 @@
 import { siteApiUrl } from '../branding.ts'
 
 export const DARAJA_PROVIDER = 'daraja'
-export type DepositProvider = 'daraja' | 'megapay'
+export type DepositProvider = 'daraja'
 export const DEFAULT_DEPOSIT_PROVIDER: DepositProvider = 'daraja'
 export const DEFAULT_DARAJA_CALLBACK_URL = siteApiUrl('/api/mpesa/callback')
 export const DARAJA_PRODUCTION_BASE = 'https://api.safaricom.co.ke'
@@ -21,8 +21,8 @@ const STILL_PROCESSING_ERROR_CODES = new Set(['500.001.1001'])
 export type DarajaOutcome = 'completed' | 'cancelled' | 'failed' | 'pending'
 
 export function parseDepositProvider(raw: string | undefined | null): DepositProvider {
-  const v = String(raw ?? '').trim().toLowerCase()
-  return v === 'megapay' ? 'megapay' : DEFAULT_DEPOSIT_PROVIDER
+  void raw
+  return DEFAULT_DEPOSIT_PROVIDER
 }
 
 /** Live Safaricom Daraja host only — no sandbox switch. */
@@ -189,20 +189,39 @@ export function isOpenStatus(status: string): boolean {
   return status === 'PENDING' || status === 'PROCESSING'
 }
 
+/** Callback paid when receipt + amount match the deposit request. */
+export function paidCallbackMatches(input: SettlementInput): boolean {
+  const paid = input.callback?.amountKes
+  const receipt = input.callback?.receipt?.trim()
+  return Boolean(receipt && paid != null && Number.isFinite(paid) && paid === input.expectedKes)
+}
+
 export function decideDarajaSettlement(input: SettlementInput): SettlementDecision {
   const open = isOpenStatus(input.status)
-  const creditable = open || (input.status === 'FAILED' && input.failureKind === 'expired')
-  if (!creditable) return { action: 'none' }
+  const paidCb = paidCallbackMatches(input)
   const q = input.query
+  // FAILED+expired (or initiation timeout) can still settle when M-Pesa later confirms payment.
+  const creditable =
+    open ||
+    (input.status === 'FAILED' &&
+      (input.failureKind === 'expired' ||
+        input.failureKind === 'initiation_failed' ||
+        paidCb ||
+        q?.outcome === 'completed'))
+  if (!creditable) return { action: 'none' }
 
-  if (q?.outcome === 'completed') {
+  if (q?.outcome === 'completed' || paidCb) {
     const paid = input.callback?.amountKes
     if (paid != null && paid !== input.expectedKes) {
       return open
         ? { action: 'fail', status: 'FAILED', kind: 'amount_mismatch', reason: 'Paid amount did not match the request' }
         : { action: 'none' }
     }
-    return { action: 'credit', amountKes: input.expectedKes, receipt: input.callback?.receipt ?? null }
+    return {
+      action: 'credit',
+      amountKes: input.expectedKes,
+      receipt: input.callback?.receipt ?? null,
+    }
   }
   if (!open) return { action: 'none' }
   if (q?.outcome === 'cancelled') {

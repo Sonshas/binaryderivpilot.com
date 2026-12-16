@@ -69,6 +69,16 @@ Deno.serve(async (req) => {
     if (!area || !operation || !message || !SLUG.test(area) || !SLUG.test(operation)) {
       return json({ error: 'Invalid report.' }, 400)
     }
+    // A recovered chart blink is not an outage. Drop it before it becomes a row.
+    if (
+      operation === 'chart.feed' &&
+      /chart feed (disconnected|reconnecting|connecting)/i.test(message)
+    ) {
+      return json({ ok: true, ignored: true })
+    }
+    if (message === 'Data API paused') {
+      return json({ ok: true, ignored: true })
+    }
     await recordSystemIssue(admin, {
       source: 'web',
       area,

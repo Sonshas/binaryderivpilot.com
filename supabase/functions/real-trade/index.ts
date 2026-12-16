@@ -30,6 +30,7 @@ import {
 } from "../_shared/trading-server.ts";
 import { runDirect } from "../_shared/direct-db.ts";
 import { callPlaceRealTrade } from "../_shared/direct-money.ts";
+import { placeErrorCode } from "../_shared/place-error.ts";
 import { logEdgeError } from "../_shared/server.ts";
 import { loadUserAccess } from "../_shared/user-access.ts";
 
@@ -293,9 +294,8 @@ async function handleTrade(req: Request): Promise<Response> {
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     console.error("trading.place.direct", msg);
-    if (/real_trading_disabled|daily_limit_reached|insufficient_funds|too_many_open_trades|stale_entry_tick|invalid_stake|invalid_duration|wallet_not_found|wallet_not_ready|invalid_payout_rate|invalid_contract|invalid_idempotency_key|invalid_entry_tick/i.test(msg)) {
-      placeError = { message: msg.split(" ").pop() ?? msg };
-    }
+    const code = placeErrorCode(msg);
+    if (code) placeError = { message: code };
   }
   if (!placed?.trade_id && !placeError) {
     const common = {
@@ -338,7 +338,10 @@ async function handleTrade(req: Request): Promise<Response> {
     ]);
     placed =
       (raced.data as { trade_id?: string; already?: boolean } | null) ?? null;
-    placeError = raced.error;
+    const racedCode = placeErrorCode(raced.error?.message ?? "");
+    placeError = racedCode
+      ? { message: racedCode, code: raced.error?.code }
+      : raced.error;
   }
   if (placeError || !placed?.trade_id) {
     const known = placeError

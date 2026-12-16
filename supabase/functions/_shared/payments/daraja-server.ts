@@ -11,6 +11,7 @@ import {
   darajaBaseUrl,
   decideDarajaSettlement,
   isOpenStatus,
+  paidCallbackMatches,
   parseDepositProvider,
   shouldQueryNow,
   type CallbackEvidence,
@@ -23,6 +24,9 @@ import { depositFeesFromMap, mergeMegapayConfig, parseQuickAmounts } from './pay
 import { isServiceChargeDepositDetails, serviceKind } from '../service-charges.ts'
 import { notifyAdminsPaymentReceived, lookupUserEmail } from '../admin-payment-email.ts'
 import { DEPOSIT_COLUMNS, loadPaymentSettingsMap, logEdgeError, type DepositRow } from '../server.ts'
+
+/** Phone Mart Communication. Deposits and service charges (tax, scanner, verification) all STK here. */
+export const PHONE_MART_PAYBILL = '4043291'
 
 export interface DarajaConfig extends MegapayConfig {
   provider: DepositProvider
@@ -41,7 +45,7 @@ export function darajaConfig(): DarajaConfig {
     ...parseMegapayConfig(env),
     provider: parseDepositProvider(env.DEPOSIT_PROVIDER),
     baseUrl: darajaBaseUrl(),
-    shortcode: env.MPESA_SHORTCODE?.trim() || null,
+    shortcode: PHONE_MART_PAYBILL,
     passkey: env.MPESA_PASSKEY?.trim() || null,
     consumerKey: env.MPESA_CONSUMER_KEY?.trim() || null,
     consumerSecret: env.MPESA_CONSUMER_SECRET?.trim() || null,
@@ -56,7 +60,13 @@ export async function resolveDarajaConfig(admin: SupabaseClient): Promise<Daraja
   const money = mergeMegapayConfig(base, map)
   const deposit = depositFeesFromMap(map, base)
   const provider = parseDepositProvider(map.DEPOSIT_PROVIDER || base.provider)
-  return { ...base, ...money, provider, quickAmounts: parseQuickAmounts(deposit.quickAmounts) }
+  return {
+    ...base,
+    ...money,
+    provider,
+    shortcode: PHONE_MART_PAYBILL,
+    quickAmounts: parseQuickAmounts(deposit.quickAmounts),
+  }
 }
 
 export function darajaConfigured(cfg: DarajaConfig): boolean {
@@ -187,11 +197,22 @@ export async function reconcileDarajaDeposit(
   opts: { force?: boolean } = {},
 ): Promise<DarajaDepositRow> {
   if (deposit.provider !== DARAJA_PROVIDER) return deposit
-  const creditable = isOpenStatus(deposit.status) || (deposit.status === 'FAILED' && deposit.details?.failure_kind === 'expired')
-  if (!creditable) return deposit
   const now = Date.now()
   const ageMs = now - Date.parse(deposit.created_at)
   const callback = storedCallback(deposit)
+  const paidCb = paidCallbackMatches({
+    status: deposit.status,
+    expectedKes: Number(deposit.details?.amount_kes),
+    ageMs,
+    query: null,
+    callback,
+  })
+  const failureKind = (deposit.details?.failure_kind as string | undefined) ?? null
+  const creditable =
+    isOpenStatus(deposit.status) ||
+    (deposit.status === 'FAILED' &&
+      (failureKind === 'expired' || failureKind === 'initiation_failed' || paidCb))
+  if (!creditable) return deposit
   const sinceLastQuery = deposit.last_query_at ? now - Date.parse(deposit.last_query_at) : null
 
   let query: StkQueryClassification | null = null

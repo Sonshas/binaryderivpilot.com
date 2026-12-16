@@ -4,7 +4,7 @@ import { readAllPages, readByIds } from '../_shared/admin-batch.ts'
 import { isCreditedDeposit, toDashboardDeposit, type DepositSource } from '../_shared/admin-dashboard.ts'
 import { appRole, isAdmin, writeAudit } from '../_shared/admin-staff.ts'
 import { loadAdminDepositsList, loadAdminUserListRows } from '../_shared/direct-admin.ts'
-import { withCustomerPayment, withExplicitSplit } from '../_shared/admin-hidden-fee.ts'
+import { withCustomerPayment, withExplicitSplit, withPaidAmountAndNetBalance } from '../_shared/admin-hidden-fee.ts'
 import { adminClient, corsHeaders, json, logEdgeError, userFromRequest } from '../_shared/server.ts'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -34,7 +34,7 @@ function seesFullBreakdown(user: User): boolean {
   return appRole(user) === 'superadmin'
 }
 
-/** Ledger rows keep the wallet amount. Deposit notes already name the customer KES. */
+/** Ledger rows keep the recorded wallet amount and the customer payment named in the note. */
 function presentTransaction(row: Row, _full: boolean): Row {
   return row
 }
@@ -44,7 +44,7 @@ function money(value: unknown): number {
   return Number.isFinite(n) ? n : 0
 }
 
-/** Regular admin sees the customer payment. Fee-split columns stay off this payload. */
+/** Customer payment stays as paid. Fee-split columns stay off this payload. */
 function presentDeposit(row: Row): Row {
   const { deposit_reporting_splits: _hidden, ...rest } = row
   const details = asRecord(rest.details)
@@ -728,7 +728,7 @@ Deno.serve(async (req) => {
       const deposits = await loadAdminDepositsList(300)
       const rows = deposits.flatMap((source) => {
         const view = toDashboardDeposit(source)
-        const mapped = seesFullBreakdown(actor) ? withExplicitSplit(view) : withCustomerPayment(view)
+        const mapped = seesFullBreakdown(actor) ? withExplicitSplit(view) : withPaidAmountAndNetBalance(view)
         return [{ ...mapped, user_email: source.user_email }]
       })
       return json({ rows })

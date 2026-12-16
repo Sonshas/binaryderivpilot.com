@@ -23,14 +23,13 @@ export function appRole(user: User): string {
 }
 
 /**
- * Admin console access from allow-listed emails in env.
- * When ADMIN_EMAILS is set, that list is authoritative (no DB role required).
+ * Admin console access: allow-listed emails and/or JWT/app role.
+ * Email allow-list alone used to lock out superadmins when the Edge secret
+ * was missing or drifted from VITE_ADMIN_EMAILS.
  */
 export function isAdmin(user: User): boolean {
   const email = typeof user.email === 'string' ? user.email.trim().toLowerCase() : ''
-  if (ADMIN_EMAILS.size > 0) {
-    return !!email && ADMIN_EMAILS.has(email)
-  }
+  if (email && ADMIN_EMAILS.has(email)) return true
   return isDashboardAdminRole(appRole(user))
 }
 

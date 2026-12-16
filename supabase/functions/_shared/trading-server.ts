@@ -14,19 +14,30 @@ import {
 import { DEFAULT_WIN_RATE_PERCENT } from "./outcome/win-rate.ts";
 import { logEdgeError } from "./server.ts";
 
-async function realWinRatePercent(admin: SupabaseClient): Promise<number> {
-  const { data, error } = await admin
+async function realWinRatePercent(
+  admin: SupabaseClient,
+  userId: string,
+): Promise<number> {
+  const { data, error } = await admin.rpc("user_real_win_rate", {
+    p_user_id: userId,
+  });
+  const n = Number(data);
+  if (!error && Number.isFinite(n) && n >= 0 && n <= 100) return n;
+  if (error) {
+    await logEdgeError(admin, "trading", "user_real_win_rate.load", error, {
+      code: error.code,
+    });
+  }
+  const fallback = await admin
     .from("trading_settings")
     .select("value")
     .eq("key", "REAL_WIN_RATE_PERCENT")
     .maybeSingle();
-  if (error)
-    await logEdgeError(admin, "trading", "REAL_WIN_RATE_PERCENT.load", error, {
-      code: error.code,
-    });
-  const n = Number((data as { value?: unknown } | null)?.value);
-  return Number.isFinite(n) && n >= 0 && n <= 100
-    ? Math.round(n * 100) / 100
+  const globalRate = Number(
+    (fallback.data as { value?: unknown } | null)?.value,
+  );
+  return Number.isFinite(globalRate) && globalRate >= 0 && globalRate <= 100
+    ? globalRate
     : DEFAULT_WIN_RATE_PERCENT;
 }
 
@@ -366,7 +377,7 @@ export async function settleOpenTrade(
         result: "error",
         error: "invalid exit digit",
       };
-    const winRatePercent = await realWinRatePercent(admin);
+    const winRatePercent = await realWinRatePercent(admin, trade.user_id);
     const outcome = settleDigitContract({
       contractType: trade.contract_type,
       contractOption: trade.contract_option,
@@ -475,7 +486,7 @@ async function settleTickTrade(
         result: "error",
         error: "invalid exit digit",
       };
-    const winRatePercent = await realWinRatePercent(admin);
+    const winRatePercent = await realWinRatePercent(admin, trade.user_id);
     const outcome = settleDigitContract({
       contractType: trade.contract_type,
       contractOption: trade.contract_option,

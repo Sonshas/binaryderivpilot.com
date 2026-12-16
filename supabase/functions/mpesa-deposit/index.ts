@@ -10,6 +10,15 @@ import {
 import { realAccountShort } from "../_shared/branding.ts";
 import { withFreshDb } from "../_shared/direct-db.ts";
 import {
+  callFailDeposit,
+  claimPromptSend,
+  countRecentPendingDeposits,
+  insertPendingDeposit,
+  PROMPT_LIMIT_MESSAGE,
+  readRealWallet,
+  storeDarajaCheckout,
+} from "../_shared/direct-money.ts";
+import {
   UNAVAILABLE_MESSAGE,
   adminClient,
   corsHeaders,
@@ -21,16 +30,16 @@ import {
 } from "../_shared/server.ts";
 import { loadUserAccess } from "../_shared/user-access.ts";
 import {
-  DARAJA_DEPOSIT_COLUMNS,
   DarajaAuthError,
   darajaConfigured,
   resolveDarajaConfig,
   stkPush,
   type DarajaDepositRow,
 } from "../_shared/daraja-server.ts";
+import { stkInitiationMessage } from "../_shared/stk-user-message.ts";
 
-const RATE_LIMIT_WINDOW_MS = 5 * 60 * 1000;
-const RATE_LIMIT_MAX_PENDING = 3;
+const RATE_LIMIT_WINDOW_MS = 60 * 1000;
+const RATE_LIMIT_MAX_PENDING = 2;
 
 /** Avoid hung PostgREST when the deposit panel only needs the active provider. */
 async function peekDepositProvider(): Promise<string | null> {
@@ -56,8 +65,6 @@ Deno.serve(async (req) => {
     return new Response("ok", { headers: corsHeaders });
 
   const admin = adminClient();
-  const user = await userFromRequest(admin, req);
-  if (!user) return json({ error: "Sign in to deposit." }, 401);
 
   if (req.method === "GET") {
     const peeked = await peekDepositProvider();
@@ -88,6 +95,9 @@ Deno.serve(async (req) => {
   }
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
 
+  const user = await userFromRequest(admin, req);
+  if (!user) return json({ error: "Sign in to deposit." }, 401);
+
   if (cfg.provider !== DARAJA_PROVIDER)
     return json(
       { error: "Deposit method changed. Please reopen the deposit form." },
@@ -106,7 +116,7 @@ Deno.serve(async (req) => {
   }
   if (!access.depositsEnabled) {
     return json(
-      { error: "Deposits are turned off for this account. Contact support." },
+      { error: "Deposits are turned off for this account right now." },
       403,
     );
   }
@@ -127,48 +137,27 @@ Deno.serve(async (req) => {
       400,
     );
 
-  const { data: wallet, error: walletError } = await admin
-    .from("wallets")
-    .select("id, account_id, currency, is_simulated")
-    .eq("user_id", user.id)
-    .eq("account_mode", "real")
-    .eq("is_simulated", false)
-    .maybeSingle();
-  if (walletError || !wallet) {
+  const wallet = await readRealWallet(user.id);
+  if (!wallet?.id || !wallet.account_id) {
     return json(
       {
-        error: `Your ${realAccountShort()} wallet is not ready yet. Please contact support.`,
+        error: `Your ${realAccountShort()} wallet is still being set up. Refresh the page and try the deposit again.`,
       },
       409,
     );
   }
 
   const since = new Date(Date.now() - RATE_LIMIT_WINDOW_MS).toISOString();
-  const { data: pendingRows } = await admin
-    .from("deposits")
-    .select("id, details")
-    .eq("user_id", user.id)
-    .eq("provider", DARAJA_PROVIDER)
-    .eq("status", "PENDING")
-    .gte("created_at", since);
-  const pendingWallet = (pendingRows ?? []).filter((row) => {
-    const details = (row as { details?: Record<string, unknown> }).details;
-    return (
-      details?.type !== "service_charge" &&
-      details?.kind !== "scanner" &&
-      details?.kind !== "verification" &&
-      details?.kind !== "tax"
-    );
-  }).length;
+  const pendingWallet = await countRecentPendingDeposits(
+    user.id,
+    DARAJA_PROVIDER,
+    since,
+  );
   if (pendingWallet >= RATE_LIMIT_MAX_PENDING) {
-    return json(
-      {
-        error:
-          "You have several deposits waiting for M-Pesa. Please wait a few minutes and try again.",
-      },
-      429,
-    );
+    return json({ error: PROMPT_LIMIT_MESSAGE }, 429);
   }
+  const allowed = await claimPromptSend(user.id);
+  if (!allowed) return json({ error: PROMPT_LIMIT_MESSAGE }, 429);
 
   const amountUsd = kesToUsd(amount.amountKes, cfg.kesPerUsd);
   if (amountUsd <= 0) return json({ error: "Amount is too small." }, 400);
@@ -178,19 +167,14 @@ Deno.serve(async (req) => {
   for (let attempt = 0; attempt < 3 && !deposit; attempt++) {
     // Unique per transaction — also sent as Daraja AccountReference (max 12 chars; OMT-XXXXXXXX fits).
     reference = generateDepositReference();
-    const { data, error } = await admin
-      .from("deposits")
-      .insert({
-        user_id: user.id,
-        account_id: wallet.account_id,
-        account_mode: "real",
-        wallet_id: wallet.id,
-        amount: amountUsd,
-        currency: wallet.currency || "USD",
-        method: "mpesa",
-        status: "PENDING",
+    try {
+      const row = await insertPendingDeposit({
+        userId: user.id,
+        accountId: String(wallet.account_id),
+        walletId: String(wallet.id),
+        amountUsd,
+        currency: String(wallet.currency || "USD"),
         provider: DARAJA_PROVIDER,
-        is_simulated: false,
         details: {
           reference,
           amount_kes: amount.amountKes,
@@ -200,16 +184,17 @@ Deno.serve(async (req) => {
           account_reference: reference,
           initiated_at: new Date().toISOString(),
         },
-      })
-      .select(DARAJA_DEPOSIT_COLUMNS)
-      .single();
-    if (data) deposit = data as DarajaDepositRow;
-    else if (error?.code !== "23505") {
-      await logEdgeError(admin, "deposits", "mpesa-deposit.insert", error, {
-        code: error?.code,
-        userId: user.id,
       });
-      return json({ error: UNAVAILABLE_MESSAGE }, 500);
+      deposit = row as DarajaDepositRow;
+    } catch (error) {
+      const code = error instanceof Error ? error.message : "insert";
+      if (!/23505|duplicate/i.test(code)) {
+        await logEdgeError(admin, "deposits", "mpesa-deposit.insert", error, {
+          code,
+          userId: user.id,
+        });
+        return json({ error: UNAVAILABLE_MESSAGE }, 500);
+      }
     }
   }
   if (!deposit || !reference) return json({ error: UNAVAILABLE_MESSAGE }, 500);
@@ -282,39 +267,39 @@ Deno.serve(async (req) => {
         code: failure?.kind ?? null,
       },
     );
-    await admin.rpc("fail_megapay_deposit", {
-      p_deposit_id: deposit.id,
-      p_status: "FAILED",
-      p_kind: failure?.kind ?? "initiation_failed",
-      p_reason: failure?.reason ?? "STK push rejected",
-      p_raw: failure?.raw ?? {},
-    });
+    try {
+      await callFailDeposit(
+        deposit.id,
+        "FAILED",
+        failure?.kind ?? "initiation_failed",
+        failure?.reason ?? "STK push rejected",
+        failure?.raw ?? {},
+      );
+    } catch (failError) {
+      console.error(
+        "mpesa-deposit.fail",
+        failError instanceof Error ? failError.message : "error",
+      );
+    }
     return json(
       {
-        error: "STK send failed, contact support for assistance",
+        error: stkInitiationMessage(failure?.reason),
         deposit_id: deposit.id,
         status: "FAILED",
       },
-      502,
+      422,
     );
   }
 
-  const { error: updateError } = await admin
-    .from("deposits")
-    .update({
-      provider_reference: ids.checkout,
-      checkout_request_id: ids.checkout,
-      merchant_request_id: ids.merchant,
-    })
-    .eq("id", deposit.id);
-  if (updateError) {
+  try {
+    await storeDarajaCheckout(deposit.id, ids.checkout, ids.merchant);
+  } catch (updateError) {
     await logEdgeError(
       admin,
       "deposits",
       "mpesa-deposit.store_checkout",
       updateError,
       {
-        code: updateError.code,
         userId: user.id,
       },
     );

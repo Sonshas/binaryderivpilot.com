@@ -3,13 +3,6 @@ import type { SupabaseClient } from 'npm:@supabase/supabase-js@2'
 import { isAdmin } from '../_shared/admin-staff.ts'
 import { parseDepositProvider, type DepositProvider } from '../_shared/daraja.ts'
 import { loadMemberGateState } from '../_shared/direct-admin.ts'
-import {
-  enabledSettingKey,
-  parseMegapayAccounts,
-  publicMegapayAccounts,
-  type MegapayAccountId,
-  type MegapayAccountPublic,
-} from '../_shared/payments/megapay-accounts.ts'
 import { paymentEnv } from '../_shared/edge-env.ts'
 import { adminClient, corsHeaders, json, logEdgeError, loadPaymentSettingsMap, userFromRequest } from '../_shared/server.ts'
 
@@ -84,7 +77,6 @@ function withdrawFromMap(map: Record<string, string>): WithdrawControls {
     scannerUsd: clampUsd(map.WITHDRAW_SCANNER_FEE_USD, DEFAULTS.scannerUsd, false),
     verificationUsd: clampUsd(map.WITHDRAW_VERIFICATION_FEE_USD, DEFAULTS.verificationUsd, true),
     taxUsd: clampUsd(map.WITHDRAW_TAX_FEE_USD, DEFAULTS.taxUsd, true),
-    // Gate STK rate only — do not fall back to DEPOSIT_KES_PER_USD (Admin → Fees).
     defaultKesPerUsd: clampRate(map.WITHDRAW_PROMPT_KES_PER_USD, DEFAULTS.defaultKesPerUsd),
     scannerEnabled: boolSetting(map, 'WITHDRAW_SCANNER_ENABLED', true),
     verificationEnabled: boolSetting(map, 'WITHDRAW_VERIFICATION_ENABLED', true),
@@ -93,8 +85,8 @@ function withdrawFromMap(map: Record<string, string>): WithdrawControls {
   }
 }
 
-function payModeFromMap(map: Record<string, string>, envFallback: string | undefined): DepositProvider {
-  return parseDepositProvider(map.DEPOSIT_PROVIDER || envFallback)
+function payModeFromMap(_map: Record<string, string>, _envFallback: string | undefined): DepositProvider {
+  return parseDepositProvider('daraja')
 }
 
 function kesForUsd(usd: number, rate: number): number {
@@ -128,7 +120,7 @@ async function savePayMode(admin: SupabaseClient, mode: DepositProvider): Promis
     {
       key: 'DEPOSIT_PROVIDER',
       value: mode,
-      description: 'Active Real deposit rail: daraja or megapay.',
+      description: 'Active Real deposit rail: daraja only.',
       updated_at: new Date().toISOString(),
     },
     { onConflict: 'key' },
@@ -139,36 +131,7 @@ async function savePayMode(admin: SupabaseClient, mode: DepositProvider): Promis
   }
 }
 
-async function saveMegapayAccounts(
-  admin: SupabaseClient,
-  patch: Partial<Record<MegapayAccountId, boolean>>,
-): Promise<MegapayAccountPublic[]> {
-  const env = paymentEnv()
-  const accounts = parseMegapayAccounts(env)
-  const map = await loadPaymentSettingsMap(admin)
-  const now = new Date().toISOString()
-  const rows: { key: string; value: string; description: string; updated_at: string }[] = []
-  for (const id of ['winsoft', 'vast'] as MegapayAccountId[]) {
-    if (typeof patch[id] !== 'boolean') continue
-    rows.push({
-      key: enabledSettingKey(id),
-      value: String(patch[id]),
-      description: `MegaPay ${id} merchant enabled for STK round-robin.`,
-      updated_at: now,
-    })
-    map[enabledSettingKey(id)] = String(patch[id])
-  }
-  if (rows.length === 0) return publicMegapayAccounts(accounts, map)
-  const { error } = await admin.from('payment_settings').upsert(rows, { onConflict: 'key' })
-  if (error) {
-    await logEdgeError(admin, 'admin', 'platform-settings.megapay_accounts', error, { code: error.code })
-    throw new Error('Could not save MegaPay accounts.')
-  }
-  return publicMegapayAccounts(accounts, map)
-}
-
 async function memberGateState(_admin: SupabaseClient, userId: string) {
-  // PostgREST hangs from Edge; use the same direct pooler path as real-wallet.
   return await loadMemberGateState(userId)
 }
 
@@ -188,8 +151,7 @@ Deno.serve(async (req) => {
       const withdraw = withdrawFromMap(map)
       const payMode = payModeFromMap(map, env.DEPOSIT_PROVIDER)
       const gates = await memberGateState(admin, user.id)
-      const megapayAccounts = publicMegapayAccounts(parseMegapayAccounts(env), map)
-      return json({ ok: true, withdraw, payMode, gates, megapayAccounts })
+      return json({ ok: true, withdraw, payMode, gates })
     }
 
     let body: Record<string, unknown> = {}
@@ -237,39 +199,9 @@ Deno.serve(async (req) => {
     }
 
     if (action === 'save_pay_mode') {
-      const mode = parseDepositProvider(String(body.payMode ?? body.mode ?? ''))
+      const mode = parseDepositProvider('daraja')
       await savePayMode(admin, mode)
-      return json({ ok: true, payMode: mode, message: 'Pay mode saved.' })
-    }
-
-    if (action === 'save_megapay_accounts') {
-      const patch: Partial<Record<MegapayAccountId, boolean>> = {}
-      if (typeof body.winsoft === 'boolean') patch.winsoft = body.winsoft
-      if (typeof body.vast === 'boolean') patch.vast = body.vast
-      const previewMap = { ...map }
-      for (const id of ['winsoft', 'vast'] as MegapayAccountId[]) {
-        if (typeof patch[id] === 'boolean') previewMap[enabledSettingKey(id)] = String(patch[id])
-      }
-      const preview = publicMegapayAccounts(parseMegapayAccounts(env), previewMap)
-      const enabled = preview.filter((a) => a.enabled && a.configured)
-      if (enabled.length === 0) {
-        return json(
-          {
-            error: 'At least one configured MegaPay account must stay enabled.',
-            megapayAccounts: publicMegapayAccounts(parseMegapayAccounts(env), map),
-          },
-          400,
-        )
-      }
-      const megapayAccounts = await saveMegapayAccounts(admin, patch)
-      return json({
-        ok: true,
-        megapayAccounts,
-        message:
-          enabled.length === 2
-            ? 'Winsoft and Vast alternate on each STK.'
-            : `${enabled[0]!.label} is the only active MegaPay account.`,
-      })
+      return json({ ok: true, payMode: mode, message: 'Pay mode saved (Daraja only).' })
     }
 
     return json({ error: 'Unknown action.' }, 400)
@@ -278,6 +210,6 @@ Deno.serve(async (req) => {
     if (!/Could not save/.test(message)) {
       await logEdgeError(admin, 'admin', 'platform-settings', err)
     }
-    return json({ error: message || 'Could not load platform settings.' }, 500)
+    return json({ error: message }, 500)
   }
 })

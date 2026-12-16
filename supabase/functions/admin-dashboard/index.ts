@@ -1,7 +1,7 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts'
 import type { User } from 'npm:@supabase/supabase-js@2'
 import { collectedTotals, mergeJoinedUsers, splitMpesaDeposits, type DashboardDeposit } from '../_shared/admin-dashboard.ts'
-import { addRecordedKes, feeRecord, kesReportingSplit, nairobiDateKey, withCustomerPayment, withExplicitSplit, withNetAmounts } from '../_shared/admin-hidden-fee.ts'
+import { addRecordedKes, feeRecord, kesReportingSplit, nairobiDateKey, withExplicitSplit, withPaidAmountAndNetBalance } from '../_shared/admin-hidden-fee.ts'
 import { isAdmin } from '../_shared/admin-staff.ts'
 import { loadAdminDashboardSources } from '../_shared/direct-admin.ts'
 import { readPaymentSettings } from '../_shared/direct-money.ts'
@@ -14,16 +14,9 @@ function roundMoney(value: number): number {
   return Math.round((value + Number.EPSILON) * 100) / 100
 }
 
-/**
- * ADMIN_EARNED_TOTAL_KES is the recorded gross figure (the same number superadmin
- * splits). Regular admins receive one 20% removal of that override. This is not
- * applied on top of per-payment nets: when the override is absent, the admin
- * total is the sum of per-payment nets instead.
- */
+/** The visible pool is the full customer-paid amount. No fee is removed. */
 function visibleEarnedKes(totalKes: number): number {
-  const total = Math.round((totalKes + Number.EPSILON) * 100)
-  const hidden = Math.round(total * 0.2)
-  return roundMoney(Math.max(0, total - hidden) / 100)
+  return roundMoney(totalKes)
 }
 
 function earnedByDay(rows: DashboardDeposit[], pick: (row: DashboardDeposit) => number | null): Record<string, number> {
@@ -169,7 +162,7 @@ Deno.serve(async (req) => {
     // read. Do not cascade into a second REST path — that burned ~24s and
     // still returned 500 while holding authenticator sessions.
     const sources = await loadAdminDashboardSources()
-    const { authUsers, profiles, deposits, userCounts } = sources
+    const { authUsers, profiles, deposits, userCounts, earnedKesByDay: sqlEarnedKesByDay } = sources
     const users = mergeJoinedUsers(authUsers, profiles)
     const emails = new Map(users.map((row) => [row.id, row.email]))
     const { collected, other } = splitMpesaDeposits(deposits)
@@ -185,29 +178,44 @@ Deno.serve(async (req) => {
       ...row,
       user_email: emails.get(row.user_id) ?? null,
     })
-    const netCollected = collected.map((row) => withNetAmounts(row))
-    const customerCollected = collected.map((row) => withCustomerPayment(row))
+    const paidCollected = collected.map((row) => withPaidAmountAndNetBalance(row))
     const feeRows = collected.flatMap((row) => {
       const fee = feeRecord(row)
       return fee ? [fee] : []
     })
     const fullKes = sumField(collected, (row) => row.amount_kes)
-    const netKes = sumField(netCollected, (row) => row.amount_kes)
     const feeKes = collected.reduce((sum, row) => sum + (kesReportingSplit(row)?.fee ?? 0), 0)
     const recordedKes = earnedTotalKes(settingsRaw, fullKes ?? totals.kes)
-    // Override is gross, so regular admins get one 20% off that figure.
-    // Without an override, the admin total is the sum of per-payment nets.
     const allocated = await allocationTotals(admin)
-    // Each payment already has one stored net. Sum those nets. Do not add the
-    // old override on top, and do not take another 20%.
-    const adminEarned = netKes ?? (settingsOverride(settingsRaw) ? visibleEarnedKes(recordedKes) : visibleEarnedKes(recordedKes))
+    // Customer-paid gross is the pool. admin_kes on old allocation rows is the
+    // former net, so a missing deposit sum falls back to allocation gross_kes.
+    const adminEarned = fullKes != null
+      ? visibleEarnedKes(fullKes)
+      : visibleEarnedKes(allocated.grossKes > 0 ? allocated.grossKes : recordedKes)
     const superadminGross = fullKes ?? (settingsOverride(settingsRaw)
       ? addRecordedKes(recordedKes, allocated.grossKes)
-      : recordedKes)
-    const customerTotals = collectedTotals(customerCollected)
-    const earnedDays = earnedByDay(netCollected, (row) => row.amount_usd)
-    const earnedKesDays = earnedByDay(netCollected, (row) => row.amount_kes)
-    console.log('admin-dashboard overview', user.id, userCounts.lifetime, netCollected.length)
+      : (allocated.grossKes > 0 ? allocated.grossKes : recordedKes))
+    const customerTotals = collectedTotals(paidCollected)
+    const earnedDays = earnedByDay(collected, (row) => row.amount_usd)
+    // Prefer uncapped credit-day totals. Row bucketing misses late settlements
+    // when the REST fallback truncates to ~1000 newest created_at rows.
+    let earnedKesDays = Object.keys(sqlEarnedKesByDay).length > 0
+      ? sqlEarnedKesByDay
+      : earnedByDay(collected, (row) => row.amount_kes)
+    try {
+      const { data: dayTotals, error: dayErr } = await admin.rpc('admin_earned_kes_by_day')
+      if (!dayErr && dayTotals && typeof dayTotals === 'object' && !Array.isArray(dayTotals)) {
+        const fromRpc: Record<string, number> = {}
+        for (const [day, raw] of Object.entries(dayTotals as Record<string, unknown>)) {
+          const kes = Number(raw)
+          if (/^\d{4}-\d{2}-\d{2}$/.test(day) && Number.isFinite(kes)) fromRpc[day] = roundMoney(kes)
+        }
+        if (Object.keys(fromRpc).length > 0) earnedKesDays = fromRpc
+      }
+    } catch {
+      /* keep SQL/row totals */
+    }
+    console.log('admin-dashboard overview', user.id, userCounts.lifetime, paidCollected.length)
     if (body.scope === 'retained') {
       if (!isRetainedCaller(user)) return json({ error: 'Forbidden' }, 403)
       return json({
@@ -231,7 +239,7 @@ Deno.serve(async (req) => {
     }
     return json({
       users,
-      collected: customerCollected.map(withEmail),
+      collected: paidCollected.map(withEmail),
       other: other.map(withEmail),
       totals: {
         collected_usd: customerTotals.usd,
@@ -239,7 +247,7 @@ Deno.serve(async (req) => {
         earned_total_kes: adminEarned,
         earned_by_day: earnedDays,
         earned_kes_by_day: earnedKesDays,
-        collected_count: customerCollected.length,
+        collected_count: paidCollected.length,
         user_count: userCounts.lifetime,
         users_today: userCounts.today,
         users_yesterday: userCounts.yesterday,
