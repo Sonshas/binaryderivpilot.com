@@ -1,0 +1,23 @@
+# Dependencies / build output
+node_modules/
+dist/
+*.log
+
+# Secrets and environment files
+.env
+.env.*
+*.env
+!.env.example
+apps/web/.env.production
+deploy/vultr/deploy.local.env
+
+# Local probe / one-off fix scripts and their captured sessions (may hold credentials)
+scripts/_probe-*
+scripts/_fix-*
+scripts/_ensure-probe-wallets.sql
+
+# Local tooling, caches and scratch files
+.tools/
+supabase/.temp/
+tmp-mcp-args.json
+tmp/
