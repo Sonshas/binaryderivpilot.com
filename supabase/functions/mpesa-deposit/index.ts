@@ -15,6 +15,7 @@ import {
   countRecentPendingDeposits,
   findDepositByRequestId,
   insertPendingDeposit,
+  mergeDepositDetails,
   PROMPT_LIMIT_MESSAGE,
   readRealWallet,
   storeDarajaCheckout,
@@ -64,6 +65,8 @@ function existingDepositResponse(row: Record<string, unknown>): Response {
 
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
 const RATE_LIMIT_MAX_PENDING = 2;
+/** After this long the member gets an answer while a slow push finishes in the background. */
+const SLOW_PUSH_REPLY_MS = 6_000;
 
 /** Avoid hung PostgREST when the deposit panel only needs the active provider. */
 async function peekDepositProvider(): Promise<string | null> {
@@ -97,8 +100,13 @@ Deno.serve(async (req) => {
     }
   }
 
-  const cfg = await resolveDarajaConfig(admin);
-  const enabled = await realPaymentsEnabled(admin);
+  const startedAt = performance.now();
+  // Independent lookups run together: each one used to add its own database round-trip before the prompt.
+  const [cfg, enabled, earlyUser] = await Promise.all([
+    resolveDarajaConfig(admin),
+    realPaymentsEnabled(admin),
+    req.method === "POST" ? userFromRequest(admin, req) : Promise.resolve(null),
+  ]);
   const configured = darajaConfigured(cfg);
 
   if (req.method === "GET") {
@@ -128,7 +136,7 @@ Deno.serve(async (req) => {
   }
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
 
-  const user = await userFromRequest(admin, req);
+  const user = earlyUser;
   if (!user) return json({ error: "Sign in to deposit." }, 401);
 
   if (cfg.provider !== DARAJA_PROVIDER)
@@ -143,17 +151,6 @@ Deno.serve(async (req) => {
       403,
     );
 
-  const access = await loadUserAccess(admin, user.id);
-  if (!access || access.accountStatus === "suspended") {
-    return json({ error: "This account cannot deposit right now." }, 403);
-  }
-  if (!access.depositsEnabled) {
-    return json(
-      { error: "Deposits are turned off for this account right now." },
-      403,
-    );
-  }
-
   let body: Record<string, unknown>;
   try {
     body = await req.json();
@@ -164,8 +161,24 @@ Deno.serve(async (req) => {
   // A prompt goes out only for a deliberate press of the pay button (one fresh id per press).
   const requestId = parseRequestId(body.request_id);
   if (!requestId) return json({ error: REQUEST_ID_MESSAGE }, 400);
-  const already = await findDepositByRequestId(user.id, requestId);
+
+  const since = new Date(Date.now() - RATE_LIMIT_WINDOW_MS).toISOString();
+  const [access, already, wallet, pendingWallet] = await Promise.all([
+    loadUserAccess(admin, user.id),
+    findDepositByRequestId(user.id, requestId),
+    readRealWallet(user.id),
+    countRecentPendingDeposits(user.id, DARAJA_PROVIDER, since),
+  ]);
   if (already) return existingDepositResponse(already);
+  if (!access || access.accountStatus === "suspended") {
+    return json({ error: "This account cannot deposit right now." }, 403);
+  }
+  if (!access.depositsEnabled) {
+    return json(
+      { error: "Deposits are turned off for this account right now." },
+      403,
+    );
+  }
 
   const amount = validateAmountKes(body.amount_kes, cfg);
   if (!amount.ok) return json({ error: amount.error }, 400);
@@ -176,7 +189,6 @@ Deno.serve(async (req) => {
       400,
     );
 
-  const wallet = await readRealWallet(user.id);
   if (!wallet?.id || !wallet.account_id) {
     return json(
       {
@@ -186,12 +198,6 @@ Deno.serve(async (req) => {
     );
   }
 
-  const since = new Date(Date.now() - RATE_LIMIT_WINDOW_MS).toISOString();
-  const pendingWallet = await countRecentPendingDeposits(
-    user.id,
-    DARAJA_PROVIDER,
-    since,
-  );
   if (pendingWallet >= RATE_LIMIT_MAX_PENDING) {
     return json({ error: PROMPT_LIMIT_MESSAGE }, 429);
   }
@@ -248,8 +254,13 @@ Deno.serve(async (req) => {
   }
   if (!deposit || !reference) return json({ error: UNAVAILABLE_MESSAGE }, 500);
 
+  const deposited = deposit;
+  const work = (async (): Promise<Response> => {
+  const deposit = deposited;
   let ids: { merchant: string | null; checkout: string } | null = null;
   let failure: { kind: string; reason: string; raw: unknown } | null = null;
+  const preMs = Math.round(performance.now() - startedAt);
+  const pushStartedAt = performance.now();
   try {
     // TradeWise-style: unique AccountReference on the phone prompt + reference on callback URL.
     const callbackBase = cfg.callbackUrl.replace(/\?.*$/, "");
@@ -309,6 +320,20 @@ Deno.serve(async (req) => {
           };
   }
 
+  // Where the wait went: our checks before the push vs. Safaricom's own reply time.
+  const pushMs = Math.round(performance.now() - pushStartedAt);
+  console.log("stk timing", deposit.id, { pre_ms: preMs, push_ms: pushMs });
+  try {
+    // After the reply goes out, so recording it never adds to the member's wait.
+    EdgeRuntime.waitUntil(
+      mergeDepositDetails(deposit.id, {
+        timing: { pre_ms: preMs, push_ms: pushMs },
+      }).catch(() => undefined),
+    );
+  } catch {
+    /* diagnostics only */
+  }
+
   if (!ids) {
     await logEdgeError(
       admin,
@@ -363,5 +388,25 @@ Deno.serve(async (req) => {
     ...publicDeposit(deposit),
     status: "PENDING",
     message: "STK sent successfully",
+  });
+  })();
+
+  // Safaricom sometimes takes 10-30s to accept a push. Answer fast pushes (and fast rejections)
+  // directly; for a slow one, reply now and let the push finish in the background. The deposit is
+  // already recorded as PENDING, the page keeps polling it, and a failure is stored on the deposit.
+  const early = await Promise.race([
+    work,
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), SLOW_PUSH_REPLY_MS)),
+  ]);
+  if (early) return early;
+  try {
+    EdgeRuntime.waitUntil(work.catch(() => undefined));
+  } catch {
+    /* if waitUntil is unavailable the push still runs while the isolate lives */
+  }
+  return json({
+    ...publicDeposit(deposited),
+    status: "PENDING",
+    message: "Sending the M-Pesa prompt to your phone",
   });
 });

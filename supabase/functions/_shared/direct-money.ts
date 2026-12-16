@@ -296,6 +296,21 @@ export async function insertPendingDeposit(input: {
   return rowOut(row, ["created_at"]);
 }
 
+/** Add keys to a deposit's details without overwriting what a callback may have stored meanwhile. */
+export async function mergeDepositDetails(
+  depositId: string,
+  patch: Record<string, unknown>,
+): Promise<void> {
+  await runDirect(
+    (sql) => sql`
+      update public.deposits
+         set details = coalesce(details, '{}'::jsonb) || ${sql.json(patch)}::jsonb
+       where id = ${depositId}::uuid
+    `,
+    4000,
+  );
+}
+
 /** The deposit already created for this button press, if any (so a repeat never sends a second prompt). */
 export async function findDepositByRequestId(
   userId: string,
