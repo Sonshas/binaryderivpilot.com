@@ -1,5 +1,4 @@
-import { DEFAULT_WIN_RATE_PERCENT } from './win-rate.ts'
-import { digitWinsContract } from './settle.ts'
+import { DEFAULT_WIN_RATE_PERCENT, isAccountWinDigit } from './win-rate.ts'
 import type { ContractOption, ContractType } from '@/types'
 
 export function settlementSampleWinRate(sampleSize: number, winCount: number): number | null {
@@ -7,10 +6,10 @@ export function settlementSampleWinRate(sampleSize: number, winCount: number): n
   return Math.round((winCount / sampleSize) * 10_000) / 100
 }
 
-/** Winning digits mirror settlement: every digit contract wins strictly by its own terms on the exit digit. */
+/** Winning digits follow the admin win-rate % (same rule as settlement). */
 export function contractDigitWins(
   digit: number,
-  input: {
+  _input: {
     contractType: ContractType
     contractOption: ContractOption
     selectedDigit: number
@@ -18,16 +17,7 @@ export function contractDigitWins(
   },
   winRatePercent: number = DEFAULT_WIN_RATE_PERCENT,
 ): boolean {
-  if (!Number.isInteger(digit) || digit < 0 || digit > 9) return false
-  void winRatePercent
-  return (
-    digitWinsContract(
-      digit,
-      input.contractOption,
-      input.contractType === 'MATCH_DIFFER' ? input.selectedDigit : null,
-      input.contractType === 'OVER_UNDER' ? input.barrier : null,
-    ) === true
-  )
+  return isAccountWinDigit(digit, winRatePercent)
 }
 
 export function digitSettlesWin(

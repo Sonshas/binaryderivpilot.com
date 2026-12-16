@@ -15,49 +15,19 @@ function isValidDigit(value: unknown): value is number {
 }
 
 /**
- * Whether `digit` wins a digit contract by its own terms (no admin win-rate involved):
- * EVEN/ODD by parity, MATCH digit == selected, DIFFER digit != selected,
- * OVER digit > barrier, UNDER digit < barrier.
- * Returns null when the option is not a digit contract or its target is missing/invalid.
- */
-export function digitWinsContract(
-  digit: number,
-  contractOption?: string | null,
-  selectedDigit?: number | null,
-  barrier?: number | null,
-): boolean | null {
-  const option = String(contractOption ?? '').toLowerCase()
-  if (option === 'even') return digit % 2 === 0
-  if (option === 'odd') return digit % 2 === 1
-  if (option === 'match' || option === 'differ') {
-    if (!isValidDigit(selectedDigit)) return null
-    return option === 'match' ? digit === selectedDigit : digit !== selectedDigit
-  }
-  if (option === 'over' || option === 'under') {
-    if (!isValidDigit(barrier)) return null
-    return option === 'over' ? digit > barrier : digit < barrier
-  }
-  return null
-}
-
-/**
- * Digit contracts settle strictly on the real exit digit, so a winning contract always shows a
- * digit that satisfies it. The admin win-rate % is only a fallback for an unknown contract option.
+ * Admin win-rate rule only — no natural even/odd/match/over logic.
+ * Digits 0 .. round(winRatePercent/10)-1 win; the rest lose.
  */
 export function resolveAccountOutcome(
   finalDigit: number,
-  contractOption?: string | null,
-  selectedDigit?: number | null,
-  barrier?: number | null,
+  _contractOption?: string | null,
+  _selectedDigit?: number | null,
+  _barrier?: number | null,
   winRatePercent: number = DEFAULT_WIN_RATE_PERCENT,
 ): AccountOutcome {
-  const digit = assertDigit(finalDigit)
-  const wins = digitWinsContract(digit, contractOption, selectedDigit, barrier)
-  if (wins != null) return wins ? 'won' : 'lost'
-  const option = String(contractOption ?? '').toLowerCase()
-  if (option === 'match' || option === 'differ' || option === 'over' || option === 'under') return 'lost'
-  return isAccountWinDigit(digit, winRatePercent) ? 'won' : 'lost'
+  return isAccountWinDigit(assertDigit(finalDigit), winRatePercent) ? 'won' : 'lost'
 }
+
 export function calculateAccountTradeResult(
   finalDigit: number,
   contractOption?: string | null,

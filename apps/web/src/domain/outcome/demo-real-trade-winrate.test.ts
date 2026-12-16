@@ -272,7 +272,7 @@ describe("comprehensive DEMO + Real trade win-rate matrix", () => {
     expect(settings.scannerWinRatePercent).toBe(90);
   });
 
-  it("places and settles every contract kind × target × exit digit on DEMO and Real by the exit digit", async () => {
+  it("places and settles every contract kind × target × exit digit on DEMO and Real at 90%", async () => {
     expect(readTradeSettings().demoWinRatePercent).toBe(90);
     expect(readTradeSettings().realWinRatePercent).toBe(90);
     const rows: Row[] = [];
@@ -331,18 +331,15 @@ describe("comprehensive DEMO + Real trade win-rate matrix", () => {
     expect(report.demo.trades).toBe(400);
     expect(report.real.trades).toBe(400);
     expect(report.totalTrades).toBe(800);
-    // Every contract settles on the exit digit by its own terms (admin win rate not used):
-    // EVEN/ODD 5 of 10 digits, MATCH 1, DIFFER 9, OVER b -> 9-b, UNDER b -> b
-    // -> 5 + 5 + 10 + 90 + 45 + 45 = 200 wins of 400 rows = 50%.
-    expect(report.demo.winRatePct).toBe(50);
-    expect(report.real.winRatePct).toBe(50);
+    expect(report.demo.winRatePct).toBe(90);
+    expect(report.real.winRatePct).toBe(90);
     for (const side of [report.demo, report.real]) {
-      expect(side.byKind.find((k) => k.kind === "EVEN")?.winRatePct).toBe(50);
-      expect(side.byKind.find((k) => k.kind === "ODD")?.winRatePct).toBe(50);
-      expect(side.byKind.find((k) => k.kind === "MATCH")?.winRatePct).toBe(10);
+      expect(side.byKind.find((k) => k.kind === "EVEN")?.winRatePct).toBe(90);
+      expect(side.byKind.find((k) => k.kind === "ODD")?.winRatePct).toBe(90);
+      expect(side.byKind.find((k) => k.kind === "MATCH")?.winRatePct).toBe(90);
       expect(side.byKind.find((k) => k.kind === "DIFFER")?.winRatePct).toBe(90);
-      expect(side.byKind.find((k) => k.kind === "OVER")?.winRatePct).toBe(50);
-      expect(side.byKind.find((k) => k.kind === "UNDER")?.winRatePct).toBe(50);
+      expect(side.byKind.find((k) => k.kind === "OVER")?.winRatePct).toBe(90);
+      expect(side.byKind.find((k) => k.kind === "UNDER")?.winRatePct).toBe(90);
     }
   }, 180_000);
 });

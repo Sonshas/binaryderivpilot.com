@@ -11,7 +11,6 @@ import {
   TICK_DURATION_MIN,
   TRADE_DURATIONS,
   contractCanWin,
-  digitPayoutRate,
   validateRealTradeRequest,
 } from "../_shared/digit-contracts.ts";
 import {
@@ -91,6 +90,12 @@ function placeErrors(
         "Live price is unavailable right now. Your balance was not charged — please try again.",
     },
   };
+}
+
+/** Match Postgres numeric payout rates — JS `95.22/100` is not exactly 0.9522. */
+function payoutRateForRpc(payoutPercent: number, canWin: boolean): number {
+  if (!canWin) return 0;
+  return Math.round(payoutPercent * 100) / 10_000;
 }
 
 const DEFAULT_FEES = {
@@ -261,8 +266,10 @@ async function handleTrade(req: Request): Promise<Response> {
     return json({ error: "This account cannot trade right now." }, 403);
   }
 
-  // Payout is derived from the contract's true win probability (fixed margin), not a flat percent.
-  const payoutRate = contractCanWin(input) ? digitPayoutRate(input) : 0;
+  const payoutRate = payoutRateForRpc(
+    trading.payoutPercent,
+    contractCanWin(input),
+  );
   const rpcName =
     input.durationTicks != null ? "place_real_tick_trade" : "place_real_trade";
   let placed: { trade_id?: string; already?: boolean } | null = null;

@@ -20,22 +20,8 @@ import { STANDARD_PAYOUT_RATE } from '@/domain/digit-contracts'
 
 const DIGITS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const
 
-/** Every contract wins strictly by its own terms on the exit digit. */
-function expectedForKind(kind: DigitContractKind, digit: number, target: number | null = null): 'WIN' | 'LOSS' {
-  const t = target ?? 0
-  const win =
-    kind === 'EVEN'
-      ? digit % 2 === 0
-      : kind === 'ODD'
-        ? digit % 2 === 1
-        : kind === 'MATCH'
-          ? digit === t
-          : kind === 'DIFFER'
-            ? digit !== t
-            : kind === 'OVER'
-              ? digit > t
-              : digit < t
-  return win ? 'WIN' : 'LOSS'
+function expectedAccount(digit: number): 'WIN' | 'LOSS' {
+  return digit >= 0 && digit <= 8 ? 'WIN' : 'LOSS'
 }
 
 function settleInput(kind: DigitContractKind, target: number | null, exitDigit: number) {
@@ -47,11 +33,11 @@ function settleInput(kind: DigitContractKind, target: number | null, exitDigit: 
   }
 }
 
-describe('exhaustive outcome matrix — all trade types (settled on the exit digit)', () => {
-  it('covers every EVEN / ODD × exit digit 0–9 via digit parity', () => {
+describe('exhaustive outcome matrix — all trade types (admin 90%)', () => {
+  it('covers every EVEN / ODD × exit digit 0–9 via account 90% rule', () => {
     for (const kind of ['EVEN', 'ODD'] as const) {
       for (const digit of DIGITS) {
-        const want = expectedForKind(kind, digit)
+        const want = expectedAccount(digit)
         const selection = selectionForKind(kind, null)
         expect(calculateTradeResult(kind, null, digit)).toBe(want)
         expect(calculateAccountTradeResult(digit, kind.toLowerCase())).toBe(want)
@@ -80,7 +66,7 @@ describe('exhaustive outcome matrix — all trade types (settled on the exit dig
     for (const kind of ['MATCH', 'DIFFER'] as const) {
       for (const target of DIGITS) {
         for (const digit of DIGITS) {
-          const want = expectedForKind(kind, digit, target)
+          const want = expectedAccount(digit)
           const selection = selectionForKind(kind, target)
           expect(calculateTradeResult(kind, target, digit)).toBe(want)
           expect(calculateAccountTradeResult(digit, kind.toLowerCase(), target, null)).toBe(want)
@@ -110,7 +96,7 @@ describe('exhaustive outcome matrix — all trade types (settled on the exit dig
     for (const kind of ['OVER', 'UNDER'] as const) {
       for (const barrier of DIGITS) {
         for (const digit of DIGITS) {
-          const want = expectedForKind(kind, digit, barrier)
+          const want = expectedAccount(digit)
           const selection = selectionForKind(kind, barrier)
           expect(calculateTradeResult(kind, barrier, digit)).toBe(want)
           expect(calculateAccountTradeResult(digit, kind.toLowerCase(), null, barrier)).toBe(want)
@@ -136,20 +122,14 @@ describe('exhaustive outcome matrix — all trade types (settled on the exit dig
     }
   })
 
-  it('reports the true number of winning digits for every selectable contract', () => {
-    expect(winningDigitCount(selectionForKind('EVEN', null))).toBe(5)
-    expect(winningDigitCount(selectionForKind('ODD', null))).toBe(5)
+  it('reports 9 winning digits (90%) for every selectable contract', () => {
+    expect(winningDigitCount(selectionForKind('EVEN', null))).toBe(9)
+    expect(winningDigitCount(selectionForKind('ODD', null))).toBe(9)
     for (const target of DIGITS) {
-      expect(winningDigitCount(selectionForKind('MATCH', target))).toBe(1)
+      expect(winningDigitCount(selectionForKind('MATCH', target))).toBe(9)
       expect(winningDigitCount(selectionForKind('DIFFER', target))).toBe(9)
-      if (target < 9) expect(winningDigitCount(selectionForKind('OVER', target))).toBe(9 - target)
-      if (target > 0) expect(winningDigitCount(selectionForKind('UNDER', target))).toBe(target)
-      for (const kind of DIGIT_CONTRACT_KINDS) {
-        const sel = selectionForKind(kind, kind === 'EVEN' || kind === 'ODD' ? null : target)
-        if (!contractCanWin(sel)) continue
-        const wins = DIGITS.filter((d) => expectedForKind(kind, d, target) === 'WIN').length
-        expect(winningDigitCount(sel)).toBe(wins)
-      }
+      if (target < 9) expect(winningDigitCount(selectionForKind('OVER', target))).toBe(9)
+      if (target > 0) expect(winningDigitCount(selectionForKind('UNDER', target))).toBe(9)
     }
     expect(contractCanWin(selectionForKind('OVER', 9))).toBe(false)
     expect(contractCanWin(selectionForKind('UNDER', 0))).toBe(false)
@@ -158,28 +138,23 @@ describe('exhaustive outcome matrix — all trade types (settled on the exit dig
     expect(digitPayoutRate(selectionForKind('EVEN', null))).toBe(STANDARD_PAYOUT_RATE)
   })
 
-  it('pays stake×(1+rate) on wins and 0 on losses, with rate = 0.9761/p_win - 1 per contract', () => {
+  it('pays stake×(1+0.9522) on wins and 0 on losses for every kind', () => {
     const stake = 10
-    expect(payoutFor(stake, STANDARD_PAYOUT_RATE, 'won')).toBe(19.52)
+    const wonPayout = payoutFor(stake, STANDARD_PAYOUT_RATE, 'won')
+    expect(wonPayout).toBe(19.52)
     for (const kind of DIGIT_CONTRACT_KINDS) {
       const target = kind === 'EVEN' || kind === 'ODD' ? null : 5
-      const rate = digitPayoutRate(selectionForKind(kind, target))
-      const wonPayout = payoutFor(stake, rate, 'won')
       for (const digit of DIGITS) {
-        const want = expectedForKind(kind, digit, target)
+        const want = expectedAccount(digit)
         const outcome = settleViaOutcome(settleInput(kind, target, digit))
         expect(outcome).toBe(want === 'WIN' ? 'won' : 'lost')
-        expect(payoutFor(stake, rate, outcome)).toBe(want === 'WIN' ? wonPayout : 0)
+        expect(payoutFor(stake, STANDARD_PAYOUT_RATE, outcome)).toBe(want === 'WIN' ? wonPayout : 0)
       }
     }
-    // MATCH 5 pays ~9.761x stake, DIFFER 5 pays ~1.0845x, OVER 5 (4 digits) pays 2.4402x
-    expect(payoutFor(stake, digitPayoutRate(selectionForKind('MATCH', 5)), 'won')).toBe(97.61)
-    expect(payoutFor(stake, digitPayoutRate(selectionForKind('DIFFER', 5)), 'won')).toBe(10.84)
-    expect(payoutFor(stake, digitPayoutRate(selectionForKind('OVER', 5)), 'won')).toBe(24.4)
   })
 
   it('falls back to last digit of exitPrice when exitDigit is missing', () => {
-    const price = 1234.57 // last digit 7 → ODD wins, EVEN loses, MATCH 7 wins, DIFFER 7 loses, OVER 6 wins
+    const price = 1234.57 // last digit 7 → win under account rule
     expect(
       settleViaOutcome({
         contractType: 'EVEN_ODD',
@@ -197,7 +172,7 @@ describe('exhaustive outcome matrix — all trade types (settled on the exit dig
         barrier: null,
         exitPrice: price,
       }),
-    ).toBe('lost')
+    ).toBe('won')
     expect(
       settleViaOutcome({
         contractType: 'MATCH_DIFFER',
@@ -221,15 +196,6 @@ describe('exhaustive outcome matrix — all trade types (settled on the exit dig
         contractType: 'MATCH_DIFFER',
         contractOption: 'differ',
         selectedDigit: 7,
-        barrier: null,
-        exitPrice: price,
-      }),
-    ).toBe('lost')
-    expect(
-      settleViaContracts({
-        contractType: 'MATCH_DIFFER',
-        contractOption: 'differ',
-        selectedDigit: 3,
         barrier: null,
         exitPrice: price,
       }),

@@ -41,27 +41,12 @@ describe('digit graph data-wins matches settlement for every trade type', () => 
     },
   )
 
-  it('EVEN/ODD graph wins follow parity regardless of the admin win rate', () => {
-    for (const winRatePercent of [0, 50, 90, 100]) {
-      for (const option of ['even', 'odd'] as const) {
-        const ticket = {
-          contractType: 'EVEN_ODD' as const,
-          contractOption: option,
-          selectedDigit: 0,
-          barrier: 0,
-        }
-        const winning = DIGITS.filter((d) => contractDigitWins(d, ticket, winRatePercent))
-        expect(winning).toEqual(option === 'even' ? [0, 2, 4, 6, 8] : [1, 3, 5, 7, 9])
-      }
-    }
-  })
-
-  it('sample nudge compares graph win share to a reference rate (DIFFER 0 wins on 9 of 10 digits)', () => {
+  it('sample nudge compares graph win share to admin win rate (not natural odds)', () => {
     const sample = DIGITS
     const wins = sample.filter((d) =>
       contractDigitWins(d, {
-        contractType: 'MATCH_DIFFER',
-        contractOption: 'differ',
+        contractType: 'EVEN_ODD',
+        contractOption: 'odd',
         selectedDigit: 0,
         barrier: 0,
       }, 90),

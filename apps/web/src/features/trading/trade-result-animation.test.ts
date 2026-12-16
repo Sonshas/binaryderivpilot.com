@@ -84,13 +84,13 @@ afterEach(() => {
 describe('trade result animation', () => {
   const evenCases: Array<[number, 'won' | 'lost', 'WIN' | 'LOSS']> = [
     [0, 'won', 'WIN'],
-    [1, 'lost', 'LOSS'],
+    [1, 'won', 'WIN'],
     [2, 'won', 'WIN'],
-    [7, 'lost', 'LOSS'],
+    [7, 'won', 'WIN'],
     [8, 'won', 'WIN'],
     [9, 'lost', 'LOSS'],
   ]
-  it.each(evenCases)('EVEN parity rule: digit %i shows %s', (digit, status, result) => {
+  it.each(evenCases)('EVEN account 90%% rule: digit %i shows %s', (digit, status, result) => {
     const a = animator()
     const trade = openTrade({ contractType: 'EVEN_ODD', contractOption: 'even' })
     a.syncTrades([trade])
@@ -99,25 +99,14 @@ describe('trade result animation', () => {
     expect(a.getState()).toMatchObject({ status, result, settledDigit: digit, cursorDigit: digit })
   })
 
-  it('ODD selection is preserved while settlement follows digit parity', () => {
+  it('ODD selection is preserved while settlement follows the 90% account rule', () => {
     const a = animator()
     const trade = openTrade({ contractType: 'EVEN_ODD', contractOption: 'odd' })
     a.syncTrades([trade])
     a.syncTrades([settle(trade, 0)])
     vi.advanceTimersByTime(SETTLE_HOLD_MS)
-    expect(a.getState().status).toBe('lost')
-    expect(a.getState().result).toBe('LOSS')
-    expect(a.getState().selection).toEqual({ contract: 'EVEN_ODD', side: 'odd' })
-  })
-
-  it('ODD wins on an odd exit digit', () => {
-    const a = animator()
-    const trade = openTrade({ contractType: 'EVEN_ODD', contractOption: 'odd' })
-    a.syncTrades([trade])
-    a.syncTrades([settle(trade, 9)])
-    vi.advanceTimersByTime(SETTLE_HOLD_MS)
     expect(a.getState().status).toBe('won')
-    expect(a.getState().result).toBe('WIN')
+    expect(a.getState().selection).toEqual({ contract: 'EVEN_ODD', side: 'odd' })
   })
 
   it('follows live digits while running and never shows a result before settlement', () => {
@@ -147,14 +136,10 @@ describe('trade result animation', () => {
   })
 
   it.each([
-    ['MATCH 3 (hit)', { contractType: 'MATCH_DIFFER', contractOption: 'match', selectedDigit: 3 }, 3, 'won'],
-    ['MATCH 3 (miss)', { contractType: 'MATCH_DIFFER', contractOption: 'match', selectedDigit: 3 }, 6, 'lost'],
-    ['DIFFER 3 (other digit)', { contractType: 'MATCH_DIFFER', contractOption: 'differ', selectedDigit: 3 }, 6, 'won'],
-    ['DIFFER 3 (same digit)', { contractType: 'MATCH_DIFFER', contractOption: 'differ', selectedDigit: 3 }, 3, 'lost'],
-    ['OVER 5 (above)', { contractType: 'OVER_UNDER', contractOption: 'over', barrier: 5 }, 9, 'won'],
-    ['OVER 5 (equal)', { contractType: 'OVER_UNDER', contractOption: 'over', barrier: 5 }, 5, 'lost'],
-    ['UNDER 5 (below)', { contractType: 'OVER_UNDER', contractOption: 'under', barrier: 5 }, 4, 'won'],
-    ['UNDER 5 (equal)', { contractType: 'OVER_UNDER', contractOption: 'under', barrier: 5 }, 5, 'lost'],
+    ['MATCH 3', { contractType: 'MATCH_DIFFER', contractOption: 'match', selectedDigit: 3 }, 6, 'won'],
+    ['DIFFER 3', { contractType: 'MATCH_DIFFER', contractOption: 'differ', selectedDigit: 3 }, 6, 'won'],
+    ['OVER 5', { contractType: 'OVER_UNDER', contractOption: 'over', barrier: 5 }, 9, 'lost'],
+    ['UNDER 5', { contractType: 'OVER_UNDER', contractOption: 'under', barrier: 5 }, 5, 'won'],
   ] as const)('cursor ends on the settled digit for %s', (_label, selection, digit, status) => {
     const a = animator()
     a.observeDigit('R_100', 0)

@@ -62,8 +62,8 @@ describe('DEMO / REAL isolation', () => {
   })
 })
 
-describe('Digit contract settlement rules (settled on the exit digit)', () => {
-  it('settles EVEN/ODD on parity, MATCH/DIFFER on the selected digit and OVER/UNDER on the barrier', () => {
+describe('Digit contract settlement rules (admin 90% account)', () => {
+  it('settles every side on digits 0–8 won / 9 lost', () => {
     expect(lastDigitOfPrice(1234.56)).toBe(6)
     expect(settleDigitContract({
       contractType: 'EVEN_ODD',
@@ -78,7 +78,7 @@ describe('Digit contract settlement rules (settled on the exit digit)', () => {
       selectedDigit: null,
       barrier: null,
       exitPrice: 10.2,
-    })).toBe('lost')
+    })).toBe('won')
     expect(settleDigitContract({
       contractType: 'MATCH_DIFFER',
       contractOption: 'match',
@@ -92,35 +92,7 @@ describe('Digit contract settlement rules (settled on the exit digit)', () => {
       selectedDigit: 7,
       barrier: null,
       exitPrice: 99.17,
-    })).toBe('lost')
-    expect(settleDigitContract({
-      contractType: 'MATCH_DIFFER',
-      contractOption: 'differ',
-      selectedDigit: 3,
-      barrier: null,
-      exitPrice: 99.17,
     })).toBe('won')
-    expect(settleDigitContract({
-      contractType: 'MATCH_DIFFER',
-      contractOption: 'match',
-      selectedDigit: 3,
-      barrier: null,
-      exitPrice: 99.17,
-    })).toBe('lost')
-    expect(settleDigitContract({
-      contractType: 'OVER_UNDER',
-      contractOption: 'over',
-      selectedDigit: null,
-      barrier: 6,
-      exitPrice: 99.17,
-    })).toBe('won')
-    expect(settleDigitContract({
-      contractType: 'OVER_UNDER',
-      contractOption: 'under',
-      selectedDigit: null,
-      barrier: 7,
-      exitPrice: 99.17,
-    })).toBe('lost')
     expect(settleDigitContract({
       contractType: 'EVEN_ODD',
       contractOption: 'even',
@@ -129,14 +101,6 @@ describe('Digit contract settlement rules (settled on the exit digit)', () => {
       exitPrice: 0,
       exitDigit: 9,
     })).toBe('lost')
-    expect(settleDigitContract({
-      contractType: 'EVEN_ODD',
-      contractOption: 'odd',
-      selectedDigit: null,
-      barrier: null,
-      exitPrice: 0,
-      exitDigit: 9,
-    })).toBe('won')
   })
 })
 
@@ -233,7 +197,7 @@ describe('DEMO wallet and trading', () => {
     expect(settled[0]?.isSimulated).toBe(true)
     expect(settled[0]?.exitPrice).toBe(1234.5)
     expect(settled[0]?.exitDigit).toBe(0)
-    expect(settled[0]?.result).toBe('lost') // ODD on exit digit 0 loses under the parity rule
+    expect(settled[0]?.result).toBe('won')
     expect(settled[0]?.resolvedAt).toBeTruthy()
     const history = await demoTradingProvider.listHistory('demo')
     expect(history.data.some((trade) => trade.id === placed.data?.id)).toBe(true)

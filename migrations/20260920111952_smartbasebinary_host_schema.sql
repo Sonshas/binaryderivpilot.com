@@ -7345,3 +7345,203 @@ select cron.schedule(
   );
   $cron$
 );
+
+-- from: 20261217140000_restore_admin_trade_settings.sql
+-- Admin Trade settings drive trades again: win rate % (digits 0..n-1 win) and TRADE_PAYOUT_PERCENT.
+create or replace function public.real_digit_payout_rate(
+  p_contract_type text,
+  p_contract_option text,
+  p_selected_digit smallint,
+  p_barrier smallint
+) returns numeric
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  v_payout numeric;
+begin
+  if p_contract_type = 'EVEN_ODD' and p_contract_option in ('even', 'odd') then
+    null;
+  elsif p_contract_type = 'MATCH_DIFFER' and p_contract_option in ('match', 'differ')
+        and p_selected_digit between 0 and 9 then
+    null;
+  elsif p_contract_type = 'OVER_UNDER' and p_contract_option in ('over', 'under')
+        and p_barrier between 0 and 9 then
+    if p_contract_option = 'over' and p_barrier = 9 then
+      return 0;
+    end if;
+    if p_contract_option = 'under' and p_barrier = 0 then
+      return 0;
+    end if;
+  else
+    return null;
+  end if;
+  select value into v_payout from public.trading_settings where key = 'TRADE_PAYOUT_PERCENT';
+  return coalesce(v_payout, 95.22) / 100.0;
+end;
+$$;
+CREATE OR REPLACE FUNCTION public.settle_real_trade(p_trade_id uuid, p_exit_price numeric, p_exit_epoch bigint, p_pip_size numeric, p_exit_digit smallint, p_outcome text, p_raw jsonb)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  t public.trades%rowtype;
+  w public.wallets%rowtype;
+  v_wallet_id uuid;
+  v_exit timestamptz;
+  v_digit integer;
+  v_outcome text;
+  v_payout numeric;
+  v_pl numeric;
+  v_epochs jsonb;
+  v_prev bigint;
+  v_cur bigint;
+  i integer;
+  v_win_rate numeric;
+  v_win_digits integer;
+  v_user_rate numeric;
+begin
+  select wallet_id into v_wallet_id from public.trades where id = p_trade_id;
+  if not found then
+    raise exception 'trade_not_found';
+  end if;
+  select * into w from public.wallets where id = v_wallet_id for update;
+  select * into t from public.trades where id = p_trade_id for update;
+  if t.account_mode <> 'real' or t.is_simulated or w.account_mode <> 'real' or w.user_id <> t.user_id then
+    raise exception 'trade_not_real';
+  end if;
+  if t.status <> 'open' then
+    return jsonb_build_object('already', true, 'status', t.status);
+  end if;
+  if p_exit_epoch is null or p_exit_price is null or p_pip_size is null or p_pip_size <= 0 then
+    raise exception 'invalid_exit_tick';
+  end if;
+  v_exit := to_timestamp(p_exit_epoch);
+  if t.duration_ticks is not null then
+    if p_exit_epoch < t.tick_anchor_epoch + t.duration_ticks
+       or p_exit_epoch > t.tick_anchor_epoch + 600
+       or v_exit > now() + interval '5 seconds' then
+      raise exception 'exit_tick_outside_window';
+    end if;
+    v_epochs := p_raw -> 'tick_epochs';
+    if v_epochs is null or jsonb_typeof(v_epochs) <> 'array' or jsonb_array_length(v_epochs) <> t.duration_ticks then
+      raise exception 'invalid_tick_sequence';
+    end if;
+    v_prev := t.tick_anchor_epoch;
+    for i in 0 .. t.duration_ticks - 1 loop
+      v_cur := (v_epochs ->> i)::bigint;
+      if v_cur is null or v_cur <= v_prev then
+        raise exception 'invalid_tick_sequence';
+      end if;
+      v_prev := v_cur;
+    end loop;
+    if v_prev <> p_exit_epoch then
+      raise exception 'invalid_tick_sequence';
+    end if;
+  elsif v_exit < t.expires_at or v_exit > t.expires_at + interval '61 seconds' or v_exit > now() + interval '5 seconds' then
+    raise exception 'exit_tick_outside_window';
+  end if;
+  v_digit := (round(abs(p_exit_price) / p_pip_size) % 10)::integer;
+  if p_exit_digit is null or v_digit <> p_exit_digit then
+    raise exception 'digit_mismatch';
+  end if;
+
+  v_win_rate := public.user_real_win_rate(t.user_id);
+  v_win_digits := greatest(0, least(10, round(v_win_rate / 10.0)::integer));
+  v_outcome := case when v_digit < v_win_digits then 'won' else 'lost' end;
+
+  -- admin win rate decides the result: digits 0..n-1 win
+  v_payout := case v_outcome
+    when 'won' then floor(t.stake * (1 + t.payout_rate) * 100) / 100
+    else 0
+  end;
+  v_pl := v_payout - t.stake;
+  update public.wallets
+     set locked_balance = locked_balance - t.stake,
+         available_balance = available_balance + v_payout,
+         balance = balance - t.stake + v_payout
+   where id = w.id
+  returning * into w;
+  update public.trades
+     set status = v_outcome,
+         exit_price = p_exit_price,
+         exit_epoch = p_exit_epoch,
+         exit_digit = v_digit,
+         payout = v_payout,
+         profit_loss = v_pl,
+         resolved_at = now(),
+         details = details || jsonb_build_object(
+           'exit_pip_size', p_pip_size,
+           'settled_at', now(),
+           'win_rate_percent', v_win_rate,
+           'win_digits', v_win_digits
+         )
+   where id = t.id;
+  insert into public.trade_settlements (
+    user_id, account_id, account_mode, trade_id, outcome, exit_price, payout, profit_loss,
+    settlement_digit, is_simulated, details
+  ) values (
+    t.user_id, t.account_id, 'real', t.id,
+    case v_outcome when 'won' then 'win' else 'loss' end,
+    p_exit_price, v_payout, v_pl, v_digit, false, coalesce(p_raw, '{}'::jsonb)
+  );
+  insert into public.wallet_ledger (
+    user_id, account_id, account_mode, wallet_id, entry_type, amount,
+    balance_after, available_after, locked_after, reference_id, note, is_simulated
+  ) values (
+    t.user_id, t.account_id, 'real', w.id, 'trade_payout',
+    v_payout, w.balance, w.available_balance, w.locked_balance, t.id,
+    'Real trade ' || v_outcome || ' on digit ' || v_digit, false
+  );
+  if v_payout > 0 then
+    insert into public.transactions (
+      user_id, account_id, account_mode, wallet_id, type, amount, currency, status, reference, note, is_simulated
+    ) values (
+      t.user_id, t.account_id, 'real', w.id, 'trade_payout',
+      v_payout, w.currency, 'COMPLETED', t.id::text,
+      'Real trade ' || v_outcome || ' � ' || t.symbol || ' digit ' || v_digit, false
+    );
+  end if;
+  return jsonb_build_object(
+    'already', false,
+    'status', v_outcome,
+    'payout', v_payout,
+    'profit_loss', v_pl,
+    'digit', v_digit,
+    'win_rate_percent', v_win_rate
+  );
+end;
+$function$;
+-- from: 20261217150000_real_trade_settle_sweep_5s.sql
+-- Settlement safety net: sweep every 5 seconds instead of once a minute, and only call the edge
+-- function when a real trade is actually due (open and past expiry / past its anchor tick).
+-- Re-settling is harmless: settle_real_trade locks the trade row and ignores trades that are no longer open.
+select cron.schedule(
+  'real-trade-settle-sweep',
+  '5 seconds',
+  $cron$
+  select net.http_post(
+    url := 'https://iiydifwhpnkqbnkhvyuc.supabase.co/functions/v1/real-trade-settle',
+    headers := jsonb_build_object(
+      'Content-Type', 'application/json',
+      'x-sweep-secret', (select decrypted_secret from vault.decrypted_secrets where name = 'real_trade_sweep_secret')
+    ),
+    body := '{"mode":"sweep"}'::jsonb,
+    timeout_milliseconds := 55000
+  )
+  where exists (
+    select 1 from public.trades
+     where account_mode = 'real'
+       and is_simulated = false
+       and status = 'open'
+       and (
+         expires_at <= now()
+         or (duration_ticks is not null and tick_anchor_epoch is not null
+             and tick_anchor_epoch <= extract(epoch from now())::bigint)
+       )
+  );
+  $cron$
+);

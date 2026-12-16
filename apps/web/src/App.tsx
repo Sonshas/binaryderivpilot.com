@@ -41,6 +41,7 @@ import { SupportPage } from '@/pages/account/SupportPage'
 import { DisclosurePage } from '@/pages/legal/LegalPages'
 import { LandingPage } from '@/pages/LandingPage'
 import { OfflineGate } from '@/components/OfflineGate'
+import { TradeSettingsSync } from '@/components/TradeSettingsSync'
 import { RouteProgress } from '@/components/ProgressLoader'
 import { NotFoundPage } from '@/pages/NotFoundPage'
 import { StatusErrorPage } from '@/pages/errors/ErrorPage'
@@ -57,6 +58,7 @@ export default function App() {
     <AuthProvider>
     <AccountModeProvider>
     <OfflineGate>
+      <TradeSettingsSync />
       <RouteProgress />
       <Routes>
         <Route element={<PublicLayout />}>

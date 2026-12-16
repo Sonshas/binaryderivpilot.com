@@ -8,22 +8,16 @@ import { contractDigitWins } from '@/domain/outcome/digit-graph'
 import { settledResult } from '@/domain/trade-result'
 
 describe('outcome wired into trade settlement', () => {
-  it('digit-contracts settleDigitContract: every contract wins by its own terms on the exit digit', () => {
+  it('digit-contracts settleDigitContract uses admin 90% account rule (0–8 win)', () => {
     const cases = [
       { contractType: 'EVEN_ODD' as const, contractOption: 'even' as const, selectedDigit: null, barrier: null, exitDigit: 4, expect: 'won' as const },
       { contractType: 'EVEN_ODD' as const, contractOption: 'even' as const, selectedDigit: null, barrier: null, exitDigit: 9, expect: 'lost' as const },
-      { contractType: 'EVEN_ODD' as const, contractOption: 'even' as const, selectedDigit: null, barrier: null, exitDigit: 1, expect: 'lost' as const },
-      { contractType: 'EVEN_ODD' as const, contractOption: 'even' as const, selectedDigit: null, barrier: null, exitDigit: 0, expect: 'won' as const },
-      { contractType: 'EVEN_ODD' as const, contractOption: 'odd' as const, selectedDigit: null, barrier: null, exitDigit: 9, expect: 'won' as const },
-      { contractType: 'EVEN_ODD' as const, contractOption: 'odd' as const, selectedDigit: null, barrier: null, exitDigit: 0, expect: 'lost' as const },
+      { contractType: 'EVEN_ODD' as const, contractOption: 'odd' as const, selectedDigit: null, barrier: null, exitDigit: 9, expect: 'lost' as const },
       { contractType: 'MATCH_DIFFER' as const, contractOption: 'match' as const, selectedDigit: 7, barrier: null, exitDigit: 7, expect: 'won' as const },
-      { contractType: 'MATCH_DIFFER' as const, contractOption: 'match' as const, selectedDigit: 7, barrier: null, exitDigit: 6, expect: 'lost' as const },
-      { contractType: 'MATCH_DIFFER' as const, contractOption: 'differ' as const, selectedDigit: 7, barrier: null, exitDigit: 9, expect: 'won' as const },
-      { contractType: 'MATCH_DIFFER' as const, contractOption: 'differ' as const, selectedDigit: 7, barrier: null, exitDigit: 7, expect: 'lost' as const },
-      { contractType: 'OVER_UNDER' as const, contractOption: 'over' as const, selectedDigit: null, barrier: 5, exitDigit: 3, expect: 'lost' as const },
-      { contractType: 'OVER_UNDER' as const, contractOption: 'over' as const, selectedDigit: null, barrier: 5, exitDigit: 6, expect: 'won' as const },
+      { contractType: 'MATCH_DIFFER' as const, contractOption: 'match' as const, selectedDigit: 7, barrier: null, exitDigit: 6, expect: 'won' as const },
+      { contractType: 'MATCH_DIFFER' as const, contractOption: 'differ' as const, selectedDigit: 7, barrier: null, exitDigit: 9, expect: 'lost' as const },
+      { contractType: 'OVER_UNDER' as const, contractOption: 'over' as const, selectedDigit: null, barrier: 5, exitDigit: 3, expect: 'won' as const },
       { contractType: 'OVER_UNDER' as const, contractOption: 'under' as const, selectedDigit: null, barrier: 5, exitDigit: 9, expect: 'lost' as const },
-      { contractType: 'OVER_UNDER' as const, contractOption: 'under' as const, selectedDigit: null, barrier: 5, exitDigit: 4, expect: 'won' as const },
     ]
     for (const row of cases) {
       const input = {
@@ -50,7 +44,7 @@ describe('outcome wired into trade settlement', () => {
         barrier: null,
         exitDigit: 9,
       }),
-    ).toBe('WIN')
+    ).toBe('LOSS')
     expect(
       settledResult({
         status: 'lost',
@@ -60,24 +54,12 @@ describe('outcome wired into trade settlement', () => {
         barrier: 0,
         exitDigit: 0,
       }),
-    ).toBe('LOSS')
-    expect(
-      settledResult({
-        status: 'won',
-        contractType: 'OVER_UNDER',
-        contractOption: 'over',
-        selectedDigit: null,
-        barrier: 0,
-        exitDigit: 1,
-      }),
     ).toBe('WIN')
-    expect(calculateAccountTradeResult(9, 'odd')).toBe('WIN')
-    expect(calculateAccountTradeResult(0, 'odd')).toBe('LOSS')
-    expect(calculateAccountTradeResult(0, 'over', null, 0)).toBe('LOSS')
-    expect(calculateAccountTradeResult(1, 'over', null, 0)).toBe('WIN')
+    expect(calculateAccountTradeResult(9, 'odd')).toBe('LOSS')
+    expect(calculateAccountTradeResult(0, 'over', null, 0)).toBe('WIN')
   })
 
-  it('DigitRow win highlighting matches settlement (every contract by its own terms)', () => {
+  it('DigitRow win highlighting matches account 90% (0–8 win, 9 lose)', () => {
     const ticket = {
       contractType: 'EVEN_ODD' as const,
       contractOption: 'even' as const,
@@ -86,18 +68,14 @@ describe('outcome wired into trade settlement', () => {
     }
     expect(contractDigitWins(2, ticket)).toBe(true)
     expect(contractDigitWins(9, ticket)).toBe(false)
-    expect(contractDigitWins(1, ticket)).toBe(false)
-    expect(contractDigitWins(9, { ...ticket, contractOption: 'odd' })).toBe(true)
-    expect(contractDigitWins(0, { ...ticket, contractOption: 'odd' })).toBe(false)
-    const match3 = { contractType: 'MATCH_DIFFER' as const, contractOption: 'match' as const, selectedDigit: 3, barrier: 5 }
-    expect(contractDigitWins(3, match3)).toBe(true)
-    expect(contractDigitWins(7, match3)).toBe(false)
-    expect(contractDigitWins(7, { ...match3, contractOption: 'differ' })).toBe(true)
-    expect(contractDigitWins(3, { ...match3, contractOption: 'differ' })).toBe(false)
-    const over5 = { contractType: 'OVER_UNDER' as const, contractOption: 'over' as const, selectedDigit: 3, barrier: 5 }
-    expect(contractDigitWins(6, over5)).toBe(true)
-    expect(contractDigitWins(5, over5)).toBe(false)
-    expect(contractDigitWins(4, { ...over5, contractOption: 'under' })).toBe(true)
-    expect(contractDigitWins(5, { ...over5, contractOption: 'under' })).toBe(false)
+    expect(contractDigitWins(9, { ...ticket, contractOption: 'odd' })).toBe(false)
+    expect(
+      contractDigitWins(7, {
+        contractType: 'MATCH_DIFFER',
+        contractOption: 'match',
+        selectedDigit: 3,
+        barrier: 5,
+      }),
+    ).toBe(true)
   })
 })

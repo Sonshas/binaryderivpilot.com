@@ -19,8 +19,8 @@ describe('scanDigits outcome folder counts', () => {
     expect(scan.equalCount).toBe(0)
     expect(scan.settlementWinCount).toBe(4)
     expect(scan.settlementLossCount).toBe(2)
-    expect(scan.contractWinCount).toBe(3) // EVEN wins on 0, 2, 8 (parity)
-    expect(scan.contractLossCount).toBe(3)
+    expect(scan.contractWinCount).toBe(4)
+    expect(scan.contractLossCount).toBe(2)
   })
 })
 

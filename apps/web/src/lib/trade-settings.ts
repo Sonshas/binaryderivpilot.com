@@ -1,7 +1,6 @@
 import {
   STANDARD_PAYOUT_RATE,
   contractCanWin,
-  digitPayoutRate,
   payoutFor,
   type DigitContractSelection,
 } from "@/domain/digit-contracts";
@@ -139,6 +138,34 @@ export function saveTradeSettings(next: Partial<TradeSettings>): TradeSettings {
   return saved;
 }
 
+/**
+ * Turn public.trading_settings rows into a partial TradeSettings (only keys present and numeric),
+ * so any signed-in user's browser can adopt what the admin saved.
+ */
+export function tradeSettingsFromRows(
+  rows: ReadonlyArray<{ key?: unknown; value?: unknown }> | null | undefined,
+): Partial<TradeSettings> {
+  const byKey = new Map<string, number>();
+  for (const row of rows ?? []) {
+    const n = Number(row.value);
+    if (typeof row.key === "string" && row.value != null && Number.isFinite(n))
+      byKey.set(row.key, n);
+  }
+  const out: Partial<TradeSettings> = {};
+  const fields = [
+    ["payoutPercent", TRADE_OUTCOME_KEYS.payoutPercent],
+    ["demoWinRatePercent", TRADE_OUTCOME_KEYS.demoWinRatePercent],
+    ["realWinRatePercent", TRADE_OUTCOME_KEYS.realWinRatePercent],
+    ["vipWinRatePercent", TRADE_OUTCOME_KEYS.vipWinRatePercent],
+    ["scannerWinRatePercent", TRADE_OUTCOME_KEYS.scannerWinRatePercent],
+  ] as const;
+  for (const [field, key] of fields) {
+    const value = byKey.get(key);
+    if (value != null) out[field] = value;
+  }
+  return out;
+}
+
 export function winRatePercentForMode(
   mode: TradeWinRateMode,
   settings: TradeSettings = readTradeSettings(),
@@ -151,7 +178,7 @@ export function winRatePercentForMode(
 
 export function quotedProfitRate(selection: DigitContractSelection): number {
   if (!contractCanWin(selection)) return 0;
-  return digitPayoutRate(selection);
+  return readTradeSettings().payoutPercent / 100;
 }
 
 export function quotedPayout(
