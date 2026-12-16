@@ -24,7 +24,7 @@ import { PREDICTION_CLEARED } from '@/domain/prediction'
 import { predictionStore } from '@/lib/prediction-store'
 import { getAutoTradeSnapshot, stopAutoTrade } from '@/providers/bots/demo-auto-trader'
 import { getMarketDataProviderId, isMarketDataProviderConfigured } from '@/providers/market-data/env'
-import { defaultRealDerivSymbol } from '@/providers/market-data/deriv-symbols'
+import { defaultRealDerivSymbol, isDerivSymbol } from '@/providers/market-data/deriv-symbols'
 import type { ConnectionStatus, Timeframe } from '@/types'
 
 const CHART_STYLE_KEY = 'sbb.chartStyle'
@@ -52,7 +52,18 @@ export function TradingPage() {
   }, [kind])
 
   const symbolParam = params.get('symbol')
-  const symbol = symbolParam || defaultSymbol
+  // A stale link or saved selection (e.g. an old BTCUSDT) is not a Deriv symbol: never ask the feed for it.
+  const symbolKnown = (candidate: string) =>
+    getMarketDataProviderId() !== 'deriv' ||
+    (markets.length > 0 ? markets.some((item) => item.symbol === candidate) : isDerivSymbol(candidate))
+  const symbol = symbolParam && symbolKnown(symbolParam) ? symbolParam : defaultSymbol
+
+  useEffect(() => {
+    if (!symbolParam || markets.length === 0 || symbolKnown(symbolParam)) return
+    const copy = new URLSearchParams(params)
+    copy.set('symbol', defaultSymbol)
+    setParams(copy, { replace: true })
+  }, [markets, symbolParam])
   const [chartStyle, setChartStyleState] = useState<ChartStyle>(storedChartStyle)
   const [chartMode, setChartMode] = useState<ChartMode>(() => initialChartMode(chartStyle))
   const timeframe: Timeframe = chartMode === 'ticks' ? '1m' : chartMode

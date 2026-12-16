@@ -4,6 +4,8 @@
 
 `supabase/migrations/` holds a byte-identical copy of that file (in some clones it is a junction to `migrations/`; in this clone it is a real folder, so copy the file over after every edit). Do not keep separate incremental `.sql` files on disk - fold new DDL into the host schema under a `-- from: <timestamp>_name.sql` marker, then delete the individual file.
 
-Current through: `20261216153800_deposit_request_id_unique.sql` (unique `deposits_request_id_uidx`, applied live)
+Current through: `20261217093000_enable_real_trading.sql` (`REAL_TRADING_ENABLED` set true after the settlement stack was verified, applied live)
 
 Folded at the end of the host schema and applied live (2026-12-16): `20261122040000_superadmin_sonshas_only.sql`, `20261122090000_admin_earned_total.sql`, `20261213173000_remove_real_daily_profit_limit.sql`, `20261215190000_prompt_limit_and_settlement.sql` (plus `service_role` grants on `public.prompt_sends`).
+
+Also folded and applied live (2026-12-16): `20261216153800_deposit_request_id_unique.sql` (unique `deposits_request_id_uidx`).

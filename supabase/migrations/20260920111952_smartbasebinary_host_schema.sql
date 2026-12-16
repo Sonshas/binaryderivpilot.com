@@ -7126,3 +7126,14 @@ create unique index if not exists deposits_request_id_uidx
   where details ? 'request_id';
 
 notify pgrst, 'reload schema';
+
+-- from: 20261217093000_enable_real_trading.sql
+-- The seed above ships REAL_TRADING_ENABLED=false. The settlement stack (place_real_trade / place_real_tick_trade,
+-- settle_real_trade, trade_settlements, real-trade + real-trade-settle edge functions, per-minute
+-- real-trade-settle-sweep cron with vault secret real_trade_sweep_secret) is verified on the live project, so real
+-- trading is switched on (applied live 2026-12-17).
+update public.feature_flags
+set value = true,
+    note = 'Real order execution enabled: settlement stack verified (place_real_trade, settle_real_trade, trade_settlements, real-trade, real-trade-settle, per-minute sweep cron).',
+    updated_at = now()
+where key = 'REAL_TRADING_ENABLED';

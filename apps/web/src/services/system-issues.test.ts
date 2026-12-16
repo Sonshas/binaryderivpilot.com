@@ -57,6 +57,8 @@ describe('isTransientBackendNoise', () => {
     expect(isTransientBackendNoise('TimeoutError: signal timed out')).toBe(true)
     expect(isTransientBackendNoise('Data API paused')).toBe(true)
     expect(isTransientBackendNoise('Chart feed disconnected for R_75')).toBe(true)
+    expect(isTransientBackendNoise('Invalid symbol "BTCUSDT".')).toBe(true)
+    expect(isTransientBackendNoise('Invalid symbol.')).toBe(true)
     expect(isTransientBackendNoise('relation "wallets" does not exist')).toBe(false)
   })
 })

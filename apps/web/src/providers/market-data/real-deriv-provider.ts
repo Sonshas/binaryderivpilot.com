@@ -24,7 +24,6 @@ import {
   buildDerivMarketCatalog,
   defaultRealDerivSymbol,
   getFallbackDerivCatalog,
-  isDerivSymbol,
   mergeActiveSymbols,
   type DerivCatalogEntry,
 } from '@/providers/market-data/deriv-symbols'
@@ -159,8 +158,19 @@ class DerivRealMarketDataProvider implements MarketDataProvider {
     return this.lastQuotes.get(symbol) ?? null
   }
 
+  /**
+   * True once Deriv's own symbol list is loaded and this symbol is not on it (a stale URL, saved
+   * selection, or an old Binance-style name such as BTCUSDT). Deriv answers those with
+   * "Invalid symbol", so do not ask it.
+   */
+  private isUnknownSymbol(symbol: string): boolean {
+    if (!/^[A-Za-z0-9_]{2,30}$/.test(symbol)) return true
+    return this.catalogLoadedAt > 0 && !this.catalog.some((entry) => entry.symbol === symbol)
+  }
+
   async getTickHistory(symbol: string, count = 1000): Promise<Tick[]> {
     if (!isMarketDataProviderConfigured() || getMarketDataProviderId() !== 'deriv') return []
+    if (this.isUnknownSymbol(symbol)) return []
     this.ensureListeners()
     await this.feed().connect()
     const hist = await this.feed().getTicksHistory(symbol, count)
@@ -225,12 +235,8 @@ class DerivRealMarketDataProvider implements MarketDataProvider {
     if (!isMarketDataProviderConfigured() || getMarketDataProviderId() !== 'deriv') {
       return disconnectedSnapshot(LIVE_MARKET_UNAVAILABLE)
     }
-    if (!isDerivSymbol(symbol, this.catalog.length ? this.catalog : getFallbackDerivCatalog())) {
-      if (!/^[A-Z0-9_]+$/i.test(symbol)) {
-        return disconnectedSnapshot(
-          REAL_MARKET_UNAVAILABLE,
-        )
-      }
+    if (this.isUnknownSymbol(symbol)) {
+      return disconnectedSnapshot(REAL_MARKET_UNAVAILABLE)
     }
     if (!(DERIV_REAL_TIMEFRAMES as readonly string[]).includes(timeframe)) {
       return disconnectedSnapshot(

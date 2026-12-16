@@ -20,6 +20,7 @@ vi.mock('@/lib/supabase', () => ({
         }
       : null,
   peekStoredAccessToken: () => session.token,
+  freshAccessToken: async () => session.token,
   supabaseApiAuth: () => ({ url: 'https://example.supabase.co', key: 'anon-key-anon-key' }),
   clearStoredAuthSession: () => undefined,
   dataApiFetch: vi.fn(),

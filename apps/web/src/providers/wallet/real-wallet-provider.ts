@@ -13,7 +13,7 @@ import { reportBackendIssue } from "@/services/system-issues";
 import {
   getSupabase,
   isSupabaseConfigured,
-  peekStoredAccessToken,
+  freshAccessToken,
   peekStoredAuthUser,
   supabaseApiAuth,
 } from "@/lib/supabase";
@@ -208,9 +208,9 @@ function loadMoneyActivity(
   });
 }
 
-function storedAuth(): { url: string; headers: Record<string, string> } | null {
+async function storedAuth(): Promise<{ url: string; headers: Record<string, string> } | null> {
   const api = supabaseApiAuth();
-  const token = peekStoredAccessToken();
+  const token = await freshAccessToken();
   if (!api || !token) return null;
   return {
     url: api.url.replace(/\/$/, ""),
@@ -230,7 +230,7 @@ function storedAuth(): { url: string; headers: Record<string, string> } | null {
 async function fetchOwnRealWallet(
   userId: string,
 ): Promise<WalletRow | null | undefined> {
-  const auth = storedAuth();
+  const auth = await storedAuth();
   if (!auth) return undefined;
   try {
     const response = await fetch(
@@ -249,7 +249,7 @@ async function fetchOwnRealWallet(
 async function fetchWalletFromFunction(
   userId: string,
 ): Promise<WalletRow | null | undefined> {
-  const auth = storedAuth();
+  const auth = await storedAuth();
   if (!auth) return undefined;
   try {
     const response = await fetch(`${auth.url}/functions/v1/real-wallet`, {
@@ -328,7 +328,7 @@ function loadOwnMoney(userId: string): Promise<MoneyActivity | null> {
   if (ownMoneyFlight?.userId === userId) return ownMoneyFlight.promise;
   const promise = (async () => {
     const api = supabaseApiAuth();
-    const token = peekStoredAccessToken();
+    const token = await freshAccessToken();
     if (!api || !token) return null;
     const headers = {
       apikey: api.key,
