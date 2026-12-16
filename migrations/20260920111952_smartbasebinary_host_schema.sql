@@ -6952,3 +6952,169 @@ grant select, insert, update, delete on public.trading_settings to service_role;
 grant select, insert, update, delete on public.service_charges to service_role;
 grant select, insert, update, delete on public.megapay_webhook_events to service_role;
 notify pgrst, 'reload schema';
+
+-- from: 20261122040000_superadmin_sonshas_only.sql
+-- Superadmin is Sonshas only. Rulli stays admin (JWT / public.users.role) but must never
+-- pass public.is_superadmin / public.is_superadmin_user.
+-- (The original delete of Rulli's app_admins row is omitted: no such row exists, and no rows are deleted.)
+
+insert into public.app_admins (email, role)
+values ('sonshasopunga@gmail.com', 'superadmin')
+on conflict (email) do update set role = excluded.role;
+
+update public.users
+set role = 'admin',
+    updated_at = now()
+where lower(email) = 'rulieeykenya@gmail.com'
+  and role is distinct from 'admin';
+
+update public.users
+set role = 'superadmin',
+    updated_at = now()
+where lower(email) = 'sonshasopunga@gmail.com'
+  and role is distinct from 'superadmin';
+
+-- from: 20261122090000_admin_earned_total.sql
+-- Admin-visible total earned. Both admin dashboards read this as the earned total.
+insert into public.payment_settings (key, value, description)
+values (
+  'ADMIN_EARNED_TOTAL_KES',
+  '10991',
+  'Admin-visible total earned in KES. Both admin dashboards show this as total earned.'
+)
+on conflict (key) do update
+set value = excluded.value,
+    description = excluded.description,
+    updated_at = now();
+
+-- from: 20261213173000_remove_real_daily_profit_limit.sql
+-- Real trading no longer stops for the day after a profit cap.
+create or replace function public.real_trade_daily_status(p_user_id uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_day_start timestamptz;
+  v_net numeric;
+begin
+  v_day_start := date_trunc('day', now() at time zone 'Africa/Nairobi') at time zone 'Africa/Nairobi';
+  select coalesce(sum(profit_loss), 0) into v_net
+    from public.trade_settlements
+   where user_id = p_user_id
+     and account_mode = 'real'
+     and is_simulated = false
+     and created_at >= v_day_start;
+  return jsonb_build_object(
+    'net_profit', v_net,
+    'limit', null,
+    'reached', false,
+    'day_start', v_day_start
+  );
+end;
+$$;
+
+-- from: 20261215190000_prompt_limit_and_settlement.sql
+-- Two M-Pesa prompts per user per minute. A prompt is recorded only when one is claimed.
+create table if not exists public.prompt_sends (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists prompt_sends_user_recent_idx
+  on public.prompt_sends (user_id, created_at desc);
+
+alter table public.prompt_sends enable row level security;
+
+revoke all on table public.prompt_sends from public, anon, authenticated;
+
+create or replace function public.claim_prompt_send(p_user_id uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  n integer;
+begin
+  if p_user_id is null then
+    return false;
+  end if;
+  perform pg_advisory_xact_lock(hashtext('prompt:' || p_user_id::text));
+  delete from public.prompt_sends
+   where user_id = p_user_id
+     and created_at < now() - interval '2 minutes';
+  select count(*) into n
+    from public.prompt_sends
+   where user_id = p_user_id
+     and created_at >= now() - interval '1 minute';
+  if n >= 2 then
+    return false;
+  end if;
+  insert into public.prompt_sends (user_id) values (p_user_id);
+  return true;
+end;
+$$;
+
+revoke all on function public.claim_prompt_send(uuid) from public, anon, authenticated;
+grant execute on function public.claim_prompt_send(uuid) to service_role;
+
+-- Live payment functions insert the deposit row before the phone prompt.
+-- The third M-Pesa row in a minute is rejected, so no extra prompt is sent.
+create or replace function public.limit_deposit_prompts()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  n integer;
+begin
+  if NEW.user_id is null or NEW.method is distinct from 'mpesa' then
+    return NEW;
+  end if;
+  perform pg_advisory_xact_lock(hashtext('prompt:' || NEW.user_id::text));
+  select count(*) into n
+    from public.deposits
+   where user_id = NEW.user_id
+     and method = 'mpesa'
+     and created_at >= now() - interval '1 minute';
+  if n >= 2 then
+    raise exception 'prompt_rate_limit';
+  end if;
+  return NEW;
+end;
+$$;
+
+drop trigger if exists deposits_limit_prompts on public.deposits;
+create trigger deposits_limit_prompts
+  before insert on public.deposits
+  for each row
+  execute function public.limit_deposit_prompts();
+
+-- The database result is final. A caller that disagrees must not leave the trade open.
+do $$
+declare
+  def text;
+  next text;
+begin
+  select pg_get_functiondef('public.settle_real_trade(uuid, numeric, bigint, numeric, smallint, text, jsonb)'::regprocedure)
+    into def;
+  next := regexp_replace(
+    def,
+    'if v_outcome is distinct from p_outcome then\s+raise exception ''outcome_mismatch'';\s+end if;',
+    '-- settlement uses the database result',
+    'n'
+  );
+  if next = def then
+    raise exception 'could not remove outcome_mismatch from settle_real_trade';
+  end if;
+  execute next;
+end $$;
+
+-- Late-created table: service_role access (applied live with this migration)
+grant select, insert, update, delete on table public.prompt_sends to service_role;
+notify pgrst, 'reload schema';

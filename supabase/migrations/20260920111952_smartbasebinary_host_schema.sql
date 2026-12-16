@@ -4,7 +4,7 @@
 -- Apply this file alone for a full public schema: tables, indexes, RLS, RPCs,
 -- seeds, and cron jobs. Incremental patches are folded below under `-- from:`.
 --
--- Tables (30):
+-- Tables (32):
 --   accounts
 --   app_admins
 --   audit_log
@@ -34,9 +34,11 @@
 --   users
 --   wallet_ledger
 --   wallets
+--   deposit_reporting_splits
+--   admin_balance_allocations
 --   withdrawals
 --
--- Current through: 20261014120000_superadmin_panel.sql
+-- Current through: 20261215232531_admin_earned_kes_by_day.sql
 -- =============================================================================
 
 -- from: 20261006120000_base_tables.sql
@@ -495,9 +497,9 @@ grant usage on schema public to anon, authenticated, service_role;
 grant select on all tables in schema public to anon, authenticated, service_role;
 grant insert, update, delete on all tables in schema public to service_role;
 insert into public.feature_flags (key, value, label, note) values
-  ('REAL_TRADING_ENABLED', true, 'Real trading', 'Live trading is on. Set false only to pause new real trades.'),
-  ('REAL_PAYMENTS_ENABLED', true, 'Real payments', 'MegaPay deposits are on. Set false only to pause new deposits.'),
-  ('REAL_WITHDRAWALS_ENABLED', true, 'Real withdrawals', 'Manual M-Pesa withdrawals are on. Set false only to pause new requests.')
+  ('REAL_TRADING_ENABLED', false, 'Real trading', 'Disabled until settlement is configured.'),
+  ('REAL_PAYMENTS_ENABLED', false, 'Real payments', 'Disabled until a payment provider is configured.'),
+  ('REAL_WITHDRAWALS_ENABLED', false, 'Real withdrawals', 'Disabled until withdrawals are configured.')
 on conflict (key) do nothing;
 -- from: 20260920111952_align_markets_catalog_with_app.sql
 ALTER TABLE public.markets DROP CONSTRAINT IF EXISTS markets_category_check;
@@ -538,13 +540,13 @@ ON CONFLICT (symbol) DO UPDATE SET
   is_active = EXCLUDED.is_active,
   updated_at = now();
 UPDATE public.feature_flags
-SET value = true,
-    note = 'Live trading is on. Set false only to pause new real trades.',
+SET value = false,
+    note = 'REAL order execution remains disabled until a verified settlement stack is approved.',
     updated_at = now()
 WHERE key = 'REAL_TRADING_ENABLED';
 UPDATE public.feature_flags
-SET value = true,
-    note = 'MegaPay deposits are on. Set false only to pause new deposits.',
+SET value = false,
+    note = 'REAL payments remain disabled until a payment provider is configured.',
     updated_at = now()
 WHERE key = 'REAL_PAYMENTS_ENABLED';
 INSERT INTO public.feature_flags (key, value, label, note)
@@ -1990,8 +1992,8 @@ begin
   end if;
 end $$;
 insert into public.feature_flags (key, value, label, note)
-values ('REAL_WITHDRAWALS_ENABLED', true, 'Real withdrawals', 'Manual M-Pesa withdrawals are on. Set false only to pause new requests.')
-on conflict (key) do update set value = excluded.value, note = excluded.note, updated_at = now();
+values ('REAL_WITHDRAWALS_ENABLED', true, 'Real withdrawals', 'Set false to pause new M-Pesa withdrawal requests. Open requests can still be completed/refunded.')
+on conflict (key) do nothing;
 create or replace function public.request_real_withdrawal(
   p_user_id uuid,
   p_amount_usd numeric,
@@ -6001,12 +6003,8 @@ revoke all on public.app_admins from anon, authenticated;
 grant all on public.app_admins to service_role;
 
 insert into public.app_admins (email, role)
-values
-  ('sonshasopunga@gmail.com', 'superadmin')
+values ('sonshasopunga@gmail.com', 'superadmin')
 on conflict (email) do nothing;
-
--- Rulli is admin only — never listed in app_admins / is_superadmin.
-delete from public.app_admins where email = 'rulieeykenya@gmail.com';
 
 create or replace function public.is_superadmin_user(p_user_id uuid)
 returns boolean
@@ -6359,3 +6357,764 @@ begin
   end loop;
 end;
 $$;
+
+-- from: 20261124023000_deposit_reporting_splits.sql
+
+-- Internal reporting ledger. Does not change deposits.amount, callback_amount_kes, wallets, or M-Pesa credits.
+-- Receipt uniqueness already exists: deposits_mpesa_receipt_uniq (partial, where mpesa_receipt is not null).
+
+create table if not exists public.deposit_reporting_splits (
+  deposit_id uuid primary key references public.deposits(id) on delete cascade,
+  gross_kes numeric(14,2) not null,
+  fee_kes numeric(14,2) not null,
+  net_kes numeric(14,2) not null,
+  credited_at timestamptz,
+  nairobi_day date,
+  created_at timestamptz not null default now(),
+  constraint deposit_reporting_splits_parts check (gross_kes = fee_kes + net_kes)
+);
+
+comment on table public.deposit_reporting_splits is
+  'Reporting split recorded once per completed real M-Pesa deposit. The deposit gross and the customer wallet stay unchanged.';
+
+alter table public.deposit_reporting_splits enable row level security;
+revoke all on public.deposit_reporting_splits from public, anon, authenticated;
+grant select, insert, update, delete on public.deposit_reporting_splits to service_role;
+
+create or replace function public.deposit_reporting_split_parts(
+  p_currency text,
+  p_amount numeric,
+  p_callback numeric,
+  p_details jsonb,
+  p_updated_at timestamptz,
+  p_created_at timestamptz
+) returns table (
+  gross_kes numeric,
+  fee_kes numeric,
+  net_kes numeric,
+  credited_at timestamptz,
+  nairobi_day date
+)
+language plpgsql
+stable
+set search_path = public
+as $$
+declare
+  kes_text text;
+  gross numeric;
+  credited timestamptz;
+  day date;
+  gross_cents numeric;
+  fee_cents numeric;
+begin
+  kes_text := p_details->>'amount_kes';
+  gross := coalesce(
+    p_callback,
+    case when kes_text ~ '^[0-9]+(\.[0-9]+)?$' then kes_text::numeric else null end
+  );
+  if upper(coalesce(p_currency, '')) = 'KES' then
+    gross := coalesce(gross, p_amount);
+  end if;
+  if gross is null or gross <= 0 then
+    return;
+  end if;
+
+  begin
+    credited := nullif(p_details->>'completed_at', '')::timestamptz;
+  exception when others then
+    credited := null;
+  end;
+  credited := coalesce(credited, p_updated_at, p_created_at);
+  day := (credited at time zone 'Africa/Nairobi')::date;
+  gross_cents := round(gross * 100);
+  if day >= date '2026-11-22' then
+    fee_cents := round(gross_cents * 0.2);
+  else
+    fee_cents := 0;
+  end if;
+
+  gross_kes := gross_cents / 100;
+  fee_kes := fee_cents / 100;
+  net_kes := (gross_cents - fee_cents) / 100;
+  credited_at := credited;
+  nairobi_day := day;
+  return next;
+end;
+$$;
+
+revoke all on function public.deposit_reporting_split_parts(text, numeric, numeric, jsonb, timestamptz, timestamptz) from public, anon, authenticated;
+grant execute on function public.deposit_reporting_split_parts(text, numeric, numeric, jsonb, timestamptz, timestamptz) to service_role;
+
+create or replace function public.record_deposit_reporting_split()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  part record;
+begin
+  if exists (select 1 from public.deposit_reporting_splits s where s.deposit_id = new.id) then
+    return new;
+  end if;
+  if new.status is distinct from 'COMPLETED' then
+    return new;
+  end if;
+  if coalesce(new.is_simulated, false) or new.account_mode is distinct from 'real' then
+    return new;
+  end if;
+  if lower(coalesce(new.method, '')) is distinct from 'mpesa' then
+    return new;
+  end if;
+
+  select * into part
+    from public.deposit_reporting_split_parts(
+      new.currency, new.amount, new.callback_amount_kes, new.details, new.updated_at, new.created_at
+    );
+  if part.gross_kes is null then
+    return new;
+  end if;
+
+  insert into public.deposit_reporting_splits (
+    deposit_id, gross_kes, fee_kes, net_kes, credited_at, nairobi_day
+  ) values (
+    new.id, part.gross_kes, part.fee_kes, part.net_kes, part.credited_at, part.nairobi_day
+  )
+  on conflict (deposit_id) do nothing;
+
+  return new;
+end;
+$$;
+
+revoke all on function public.record_deposit_reporting_split() from public, anon, authenticated;
+
+drop trigger if exists deposits_record_reporting_split on public.deposits;
+create trigger deposits_record_reporting_split
+  after insert or update of status, callback_amount_kes, details, amount, currency, method, account_mode, is_simulated, updated_at
+  on public.deposits
+  for each row
+  execute function public.record_deposit_reporting_split();
+
+insert into public.deposit_reporting_splits (
+  deposit_id, gross_kes, fee_kes, net_kes, credited_at, nairobi_day
+)
+select d.id, part.gross_kes, part.fee_kes, part.net_kes, part.credited_at, part.nairobi_day
+  from public.deposits d
+  cross join lateral public.deposit_reporting_split_parts(
+    d.currency, d.amount, d.callback_amount_kes, d.details, d.updated_at, d.created_at
+  ) part
+ where d.status = 'COMPLETED'
+   and d.account_mode = 'real'
+   and d.is_simulated = false
+   and lower(d.method) = 'mpesa'
+   and not exists (
+     select 1 from public.deposit_reporting_splits s where s.deposit_id = d.id
+   );
+
+-- from: 20261124120000_admin_balance_allocations.sql
+-- Admin net balance for payments confirmed after this change.
+-- Historical splits stay as they are and are not allocated again.
+-- Customer wallets are not updated here.
+
+create table if not exists public.admin_balance_allocations (
+  deposit_id uuid primary key references public.deposits(id) on delete cascade,
+  mpesa_receipt text,
+  gross_kes numeric(14,2) not null,
+  admin_kes numeric(14,2) not null,
+  fee_kes numeric(14,2) not null,
+  created_at timestamptz not null default now(),
+  constraint admin_balance_allocations_parts check (gross_kes = admin_kes + fee_kes)
+);
+
+comment on table public.admin_balance_allocations is
+  'Admin net and internal fee recorded once, in the same transaction as payment completion. Does not change the customer wallet or the original payment amount.';
+
+create unique index if not exists admin_balance_allocations_receipt_uniq
+  on public.admin_balance_allocations (mpesa_receipt)
+  where mpesa_receipt is not null;
+
+alter table public.admin_balance_allocations enable row level security;
+revoke all on public.admin_balance_allocations from public, anon, authenticated;
+grant select, insert, update, delete on public.admin_balance_allocations to service_role;
+
+create or replace function public.admin_allocation_totals()
+returns table (gross_kes numeric, admin_kes numeric, fee_kes numeric)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select
+    coalesce(sum(a.gross_kes), 0)::numeric,
+    coalesce(sum(a.admin_kes), 0)::numeric,
+    coalesce(sum(a.fee_kes), 0)::numeric
+  from public.admin_balance_allocations a;
+$$;
+
+revoke all on function public.admin_allocation_totals() from public, anon, authenticated;
+grant execute on function public.admin_allocation_totals() to service_role;
+
+create or replace function public.record_deposit_reporting_split()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  part record;
+begin
+  if exists (select 1 from public.deposit_reporting_splits s where s.deposit_id = new.id) then
+    return new;
+  end if;
+  if new.status is distinct from 'COMPLETED' then
+    return new;
+  end if;
+  if coalesce(new.is_simulated, false) or new.account_mode is distinct from 'real' then
+    return new;
+  end if;
+  if lower(coalesce(new.method, '')) is distinct from 'mpesa' then
+    return new;
+  end if;
+
+  select * into part
+    from public.deposit_reporting_split_parts(
+      new.currency, new.amount, new.callback_amount_kes, new.details, new.updated_at, new.created_at
+    );
+  if part.gross_kes is null then
+    return new;
+  end if;
+
+  insert into public.deposit_reporting_splits (
+    deposit_id, gross_kes, fee_kes, net_kes, credited_at, nairobi_day
+  ) values (
+    new.id, part.gross_kes, part.fee_kes, part.net_kes, part.credited_at, part.nairobi_day
+  )
+  on conflict (deposit_id) do nothing;
+
+  insert into public.admin_balance_allocations (
+    deposit_id, mpesa_receipt, gross_kes, admin_kes, fee_kes
+  ) values (
+    new.id,
+    nullif(btrim(coalesce(new.mpesa_receipt, '')), ''),
+    part.gross_kes,
+    part.net_kes,
+    part.fee_kes
+  )
+  on conflict (deposit_id) do nothing;
+
+  return new;
+end;
+$$;
+
+revoke all on function public.record_deposit_reporting_split() from public, anon, authenticated;
+
+-- One-time credit of the stored admin net for payments already split on or after 22 Nov 2026.
+-- Copies the existing gross, fee, and net. Does not calculate 20% again and does not change wallets.
+
+insert into public.admin_balance_allocations (
+  deposit_id, mpesa_receipt, gross_kes, admin_kes, fee_kes
+)
+select s.deposit_id,
+       nullif(btrim(coalesce(d.mpesa_receipt, '')), ''),
+       s.gross_kes,
+       s.net_kes,
+       s.fee_kes
+  from public.deposit_reporting_splits s
+  join public.deposits d on d.id = s.deposit_id
+ where s.nairobi_day >= date '2026-11-22'
+   and not exists (
+     select 1 from public.admin_balance_allocations a where a.deposit_id = s.deposit_id
+   )
+on conflict (deposit_id) do nothing;
+
+
+
+-- from: 20261202120000_stop_deposit_reporting_fee.sql
+-- New completed real M-Pesa deposits record fee_kes = 0 and net/admin = gross.
+-- Existing deposit_reporting_splits and admin_balance_allocations rows are not rewritten.
+
+create or replace function public.deposit_reporting_split_parts(
+  p_currency text,
+  p_amount numeric,
+  p_callback numeric,
+  p_details jsonb,
+  p_updated_at timestamptz,
+  p_created_at timestamptz
+) returns table (
+  gross_kes numeric,
+  fee_kes numeric,
+  net_kes numeric,
+  credited_at timestamptz,
+  nairobi_day date
+)
+language plpgsql
+stable
+set search_path = public
+as $$
+declare
+  kes_text text;
+  gross numeric;
+  credited timestamptz;
+  day date;
+  gross_cents numeric;
+  fee_cents numeric;
+begin
+  kes_text := p_details->>'amount_kes';
+  gross := coalesce(
+    p_callback,
+    case when kes_text ~ '^[0-9]+(\.[0-9]+)?$' then kes_text::numeric else null end
+  );
+  if upper(coalesce(p_currency, '')) = 'KES' then
+    gross := coalesce(gross, p_amount);
+  end if;
+  if gross is null or gross <= 0 then
+    return;
+  end if;
+
+  begin
+    credited := nullif(p_details->>'completed_at', '')::timestamptz;
+  exception when others then
+    credited := null;
+  end;
+  credited := coalesce(credited, p_updated_at, p_created_at);
+  day := (credited at time zone 'Africa/Nairobi')::date;
+  gross_cents := round(gross * 100);
+  fee_cents := 0;
+
+  gross_kes := gross_cents / 100;
+  fee_kes := fee_cents / 100;
+  net_kes := (gross_cents - fee_cents) / 100;
+  credited_at := credited;
+  nairobi_day := day;
+  return next;
+end;
+$$;
+
+revoke all on function public.deposit_reporting_split_parts(text, numeric, numeric, jsonb, timestamptz, timestamptz) from public, anon, authenticated;
+grant execute on function public.deposit_reporting_split_parts(text, numeric, numeric, jsonb, timestamptz, timestamptz) to service_role;
+
+comment on function public.deposit_reporting_split_parts(text, numeric, numeric, jsonb, timestamptz, timestamptz) is
+  'Gross KES for one deposit. New rows record no fee. Historical split rows are not updated here.';
+
+
+-- from: 20261215204500_credit_paid_failed_deposits.sql
+-- Allow re-settlement of FAILED deposits that M-Pesa already paid
+-- (receipt + ResultCode 0), including initiation_failed and missing provider_reference.
+
+create or replace function public.credit_megapay_deposit(
+  p_deposit_id uuid,
+  p_receipt text,
+  p_amount_kes numeric,
+  p_raw jsonb
+) returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  d public.deposits%rowtype;
+  w public.wallets%rowtype;
+  v_amount_kes numeric;
+  v_rate numeric;
+  v_paid_evidence boolean;
+begin
+  select * into d from public.deposits where id = p_deposit_id for update;
+  if not found then
+    raise exception 'deposit_not_found';
+  end if;
+  if coalesce(d.details->>'type', '') = 'service_charge'
+     or coalesce(d.details->>'kind', '') in ('verification', 'scanner', 'tax') then
+    raise exception 'deposit_is_service_charge';
+  end if;
+  if d.status = 'COMPLETED' then
+    return jsonb_build_object('status', 'COMPLETED', 'already', true, 'amount', d.amount);
+  end if;
+
+  v_paid_evidence :=
+    coalesce(nullif(d.mpesa_receipt, ''), nullif(p_receipt, '')) is not null
+    and d.result_code in ('0', '00');
+
+  if not (d.status in ('PENDING', 'PROCESSING')
+          or (d.status = 'FAILED' and (
+                d.details->>'failure_kind' in ('expired', 'initiation_failed')
+                or v_paid_evidence
+              ))) then
+    raise exception 'deposit_not_creditable: %', d.status;
+  end if;
+
+  if d.provider_reference is null and coalesce(nullif(d.mpesa_receipt, ''), nullif(p_receipt, '')) is not null then
+    update public.deposits
+       set provider_reference = coalesce(merchant_request_id, checkout_request_id, mpesa_receipt, nullif(p_receipt, ''))
+     where id = d.id
+       and provider_reference is null
+    returning * into d;
+  end if;
+
+  if d.provider is null or d.provider not in ('megapay', 'daraja') or d.account_mode <> 'real' or d.is_simulated
+     or d.provider_reference is null then
+    raise exception 'deposit_not_megapay';
+  end if;
+  v_amount_kes := (d.details->>'amount_kes')::numeric;
+  v_rate := (d.details->>'rate')::numeric;
+  if v_amount_kes is null or p_amount_kes is null or v_amount_kes <> p_amount_kes then
+    raise exception 'amount_mismatch';
+  end if;
+  if v_rate is null or v_rate <= 0 or round(v_amount_kes / v_rate, 2) <> d.amount or d.amount <= 0 then
+    raise exception 'usd_amount_mismatch';
+  end if;
+  select * into w from public.wallets where id = d.wallet_id for update;
+  if not found or w.user_id <> d.user_id or w.account_mode <> 'real' or w.is_simulated
+     or w.currency <> d.currency then
+    raise exception 'wallet_mismatch';
+  end if;
+  update public.wallets
+     set balance = balance + d.amount,
+         available_balance = available_balance + d.amount
+   where id = w.id
+  returning * into w;
+  insert into public.wallet_ledger (
+    user_id, account_id, account_mode, wallet_id, entry_type, amount,
+    balance_after, available_after, locked_after, reference_id, note, is_simulated
+  ) values (
+    d.user_id, d.account_id, 'real', w.id, 'deposit', d.amount,
+    w.balance, w.available_balance, w.locked_balance, d.id,
+    'M-Pesa deposit KES ' || v_amount_kes || coalesce(' receipt ' || nullif(p_receipt, ''), ''), false
+  );
+  insert into public.transactions (
+    user_id, account_id, account_mode, wallet_id, type, amount, currency, status, reference, note, is_simulated
+  ) values (
+    d.user_id, d.account_id, 'real', w.id, 'deposit', d.amount, d.currency, 'COMPLETED',
+    d.details->>'reference',
+    'M-Pesa deposit KES ' || v_amount_kes || coalesce(' � ' || nullif(p_receipt, ''), ''), false
+  );
+  update public.deposits
+     set status = 'COMPLETED',
+         mpesa_receipt = coalesce(nullif(p_receipt, ''), mpesa_receipt),
+         details = (details - 'failure_kind' - 'failure_reason')
+                   || jsonb_build_object(
+                        'mpesa_receipt', nullif(p_receipt, ''),
+                        'completed_at', now(),
+                        'confirmation', coalesce(p_raw, '{}'::jsonb))
+   where id = d.id;
+  return jsonb_build_object('status', 'COMPLETED', 'already', false, 'amount', d.amount, 'balance', w.balance);
+end;
+$$;
+
+revoke all on function public.credit_megapay_deposit(uuid, text, numeric, jsonb) from public, anon, authenticated;
+grant execute on function public.credit_megapay_deposit(uuid, text, numeric, jsonb) to service_role;
+
+create or replace function public.complete_service_charge_deposit(
+  p_deposit_id uuid,
+  p_receipt text,
+  p_amount_kes numeric,
+  p_raw jsonb
+) returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  d public.deposits%rowtype;
+  v_amount_kes numeric;
+  v_kind text;
+  v_note text;
+  v_payment text;
+  v_paid_evidence boolean;
+begin
+  select * into d from public.deposits where id = p_deposit_id for update;
+  if not found then
+    raise exception 'deposit_not_found';
+  end if;
+  if d.status = 'COMPLETED' then
+    return jsonb_build_object('status', 'COMPLETED', 'already', true, 'amount', d.amount);
+  end if;
+
+  v_paid_evidence :=
+    coalesce(nullif(d.mpesa_receipt, ''), nullif(p_receipt, '')) is not null
+    and d.result_code in ('0', '00');
+
+  if not (d.status in ('PENDING', 'PROCESSING')
+          or (d.status = 'FAILED' and (
+                d.details->>'failure_kind' in ('expired', 'initiation_failed')
+                or v_paid_evidence
+              ))) then
+    raise exception 'deposit_not_creditable: %', d.status;
+  end if;
+  if d.provider is null or d.provider not in ('megapay', 'daraja') or d.account_mode <> 'real' or d.is_simulated then
+    raise exception 'deposit_not_service_charge';
+  end if;
+  if coalesce(d.details->>'type', '') <> 'service_charge'
+     and coalesce(d.details->>'kind', '') not in ('verification', 'scanner', 'tax') then
+    raise exception 'deposit_not_service_charge';
+  end if;
+
+  v_amount_kes := (d.details->>'amount_kes')::numeric;
+  if v_amount_kes is null or p_amount_kes is null or v_amount_kes <> p_amount_kes then
+    raise exception 'amount_mismatch';
+  end if;
+  if d.amount is null or d.amount <= 0 then
+    raise exception 'usd_amount_mismatch';
+  end if;
+
+  v_kind := coalesce(nullif(d.details->>'kind', ''), 'scanner');
+  v_payment := coalesce(nullif(d.details->>'payment', ''), case v_kind
+    when 'verification' then 'Account verification'
+    when 'scanner' then 'AI scanner'
+    when 'tax' then 'Tax compliance'
+    else 'Service payment'
+  end);
+  v_note := case v_kind
+    when 'verification' then 'Account verification service charge'
+    when 'scanner' then 'AI scanner service charge'
+    when 'tax' then 'Tax compliance service charge'
+    else 'Service charge'
+  end;
+  v_note := v_note || ' KES ' || v_amount_kes::text || coalesce(' � ' || nullif(p_receipt, ''), '');
+
+  insert into public.transactions (
+    user_id, account_id, account_mode, wallet_id, type, amount, currency, status, reference, note, is_simulated
+  ) values (
+    d.user_id, d.account_id, 'real', d.wallet_id, 'service_charge', d.amount, d.currency, 'COMPLETED',
+    coalesce(d.details->>'reference', d.id::text), v_note, false
+  );
+
+  update public.deposits
+     set status = 'COMPLETED',
+         mpesa_receipt = coalesce(nullif(p_receipt, ''), mpesa_receipt),
+         details = (details - 'failure_kind' - 'failure_reason')
+                   || jsonb_build_object(
+                        'type', 'service_charge',
+                        'kind', v_kind,
+                        'payment', v_payment,
+                        'mpesa_receipt', nullif(p_receipt, ''),
+                        'completed_at', now(),
+                        'confirmation', coalesce(p_raw, '{}'::jsonb))
+   where id = d.id;
+
+  return jsonb_build_object('status', 'COMPLETED', 'already', false, 'amount', d.amount);
+end;
+$$;
+
+revoke all on function public.complete_service_charge_deposit(uuid, text, numeric, jsonb) from public, anon, authenticated;
+grant execute on function public.complete_service_charge_deposit(uuid, text, numeric, jsonb) to service_role;
+
+-- from: 20261215232531_admin_earned_kes_by_day.sql
+-- Uncapped Nairobi-day KES totals by credit time (not STK created_at).
+
+create or replace function public.admin_earned_kes_by_day()
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+  result jsonb := '{}'::jsonb;
+begin
+  select coalesce(jsonb_object_agg(day, kes), '{}'::jsonb)
+    into result
+  from (
+    select (timezone(
+             'Africa/Nairobi',
+             coalesce(
+               nullif(d.details->>'completed_at', '')::timestamptz,
+               d.updated_at,
+               d.created_at
+             )
+           ))::date::text as day,
+           round(coalesce(sum(coalesce(
+             d.callback_amount_kes,
+             nullif(d.details->>'amount_kes', '')::numeric,
+             case when upper(coalesce(d.currency, '')) = 'KES' then d.amount else null end
+           )), 0)::numeric, 2) as kes
+      from public.deposits d
+     where d.account_mode = 'real'
+       and d.is_simulated = false
+       and lower(d.method) = 'mpesa'
+       and d.status = 'COMPLETED'
+     group by 1
+  ) s;
+  return result;
+end;
+$$;
+
+revoke all on function public.admin_earned_kes_by_day() from public;
+grant execute on function public.admin_earned_kes_by_day() to service_role;
+
+
+-- from: 20261216121500_service_role_grants_late_tables.sql
+-- Tables created after the blanket grant near the top of this file only received the
+-- default privileges (no SELECT/INSERT/UPDATE/DELETE for service_role). Edge functions
+-- (system-issues overview, payment settings, webhooks, service charges) read them as service_role.
+grant select, insert, update, delete on public.system_issues to service_role;
+grant select, insert, update, delete on public.payment_settings to service_role;
+grant select, insert, update, delete on public.trading_settings to service_role;
+grant select, insert, update, delete on public.service_charges to service_role;
+grant select, insert, update, delete on public.megapay_webhook_events to service_role;
+notify pgrst, 'reload schema';
+
+-- from: 20261122040000_superadmin_sonshas_only.sql
+-- Superadmin is Sonshas only. Rulli stays admin (JWT / public.users.role) but must never
+-- pass public.is_superadmin / public.is_superadmin_user.
+-- (The original delete of Rulli's app_admins row is omitted: no such row exists, and no rows are deleted.)
+
+insert into public.app_admins (email, role)
+values ('sonshasopunga@gmail.com', 'superadmin')
+on conflict (email) do update set role = excluded.role;
+
+update public.users
+set role = 'admin',
+    updated_at = now()
+where lower(email) = 'rulieeykenya@gmail.com'
+  and role is distinct from 'admin';
+
+update public.users
+set role = 'superadmin',
+    updated_at = now()
+where lower(email) = 'sonshasopunga@gmail.com'
+  and role is distinct from 'superadmin';
+
+-- from: 20261122090000_admin_earned_total.sql
+-- Admin-visible total earned. Both admin dashboards read this as the earned total.
+insert into public.payment_settings (key, value, description)
+values (
+  'ADMIN_EARNED_TOTAL_KES',
+  '10991',
+  'Admin-visible total earned in KES. Both admin dashboards show this as total earned.'
+)
+on conflict (key) do update
+set value = excluded.value,
+    description = excluded.description,
+    updated_at = now();
+
+-- from: 20261213173000_remove_real_daily_profit_limit.sql
+-- Real trading no longer stops for the day after a profit cap.
+create or replace function public.real_trade_daily_status(p_user_id uuid)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_day_start timestamptz;
+  v_net numeric;
+begin
+  v_day_start := date_trunc('day', now() at time zone 'Africa/Nairobi') at time zone 'Africa/Nairobi';
+  select coalesce(sum(profit_loss), 0) into v_net
+    from public.trade_settlements
+   where user_id = p_user_id
+     and account_mode = 'real'
+     and is_simulated = false
+     and created_at >= v_day_start;
+  return jsonb_build_object(
+    'net_profit', v_net,
+    'limit', null,
+    'reached', false,
+    'day_start', v_day_start
+  );
+end;
+$$;
+
+-- from: 20261215190000_prompt_limit_and_settlement.sql
+-- Two M-Pesa prompts per user per minute. A prompt is recorded only when one is claimed.
+create table if not exists public.prompt_sends (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists prompt_sends_user_recent_idx
+  on public.prompt_sends (user_id, created_at desc);
+
+alter table public.prompt_sends enable row level security;
+
+revoke all on table public.prompt_sends from public, anon, authenticated;
+
+create or replace function public.claim_prompt_send(p_user_id uuid)
+returns boolean
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  n integer;
+begin
+  if p_user_id is null then
+    return false;
+  end if;
+  perform pg_advisory_xact_lock(hashtext('prompt:' || p_user_id::text));
+  delete from public.prompt_sends
+   where user_id = p_user_id
+     and created_at < now() - interval '2 minutes';
+  select count(*) into n
+    from public.prompt_sends
+   where user_id = p_user_id
+     and created_at >= now() - interval '1 minute';
+  if n >= 2 then
+    return false;
+  end if;
+  insert into public.prompt_sends (user_id) values (p_user_id);
+  return true;
+end;
+$$;
+
+revoke all on function public.claim_prompt_send(uuid) from public, anon, authenticated;
+grant execute on function public.claim_prompt_send(uuid) to service_role;
+
+-- Live payment functions insert the deposit row before the phone prompt.
+-- The third M-Pesa row in a minute is rejected, so no extra prompt is sent.
+create or replace function public.limit_deposit_prompts()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  n integer;
+begin
+  if NEW.user_id is null or NEW.method is distinct from 'mpesa' then
+    return NEW;
+  end if;
+  perform pg_advisory_xact_lock(hashtext('prompt:' || NEW.user_id::text));
+  select count(*) into n
+    from public.deposits
+   where user_id = NEW.user_id
+     and method = 'mpesa'
+     and created_at >= now() - interval '1 minute';
+  if n >= 2 then
+    raise exception 'prompt_rate_limit';
+  end if;
+  return NEW;
+end;
+$$;
+
+drop trigger if exists deposits_limit_prompts on public.deposits;
+create trigger deposits_limit_prompts
+  before insert on public.deposits
+  for each row
+  execute function public.limit_deposit_prompts();
+
+-- The database result is final. A caller that disagrees must not leave the trade open.
+do $$
+declare
+  def text;
+  next text;
+begin
+  select pg_get_functiondef('public.settle_real_trade(uuid, numeric, bigint, numeric, smallint, text, jsonb)'::regprocedure)
+    into def;
+  next := regexp_replace(
+    def,
+    'if v_outcome is distinct from p_outcome then\s+raise exception ''outcome_mismatch'';\s+end if;',
+    '-- settlement uses the database result',
+    'n'
+  );
+  if next = def then
+    raise exception 'could not remove outcome_mismatch from settle_real_trade';
+  end if;
+  execute next;
+end $$;
+
+-- Late-created table: service_role access (applied live with this migration)
+grant select, insert, update, delete on table public.prompt_sends to service_role;
+notify pgrst, 'reload schema';
