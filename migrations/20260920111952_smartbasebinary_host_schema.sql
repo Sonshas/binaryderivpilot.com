@@ -6941,3 +6941,14 @@ $$;
 revoke all on function public.admin_earned_kes_by_day() from public;
 grant execute on function public.admin_earned_kes_by_day() to service_role;
 
+
+-- from: 20261216121500_service_role_grants_late_tables.sql
+-- Tables created after the blanket grant near the top of this file only received the
+-- default privileges (no SELECT/INSERT/UPDATE/DELETE for service_role). Edge functions
+-- (system-issues overview, payment settings, webhooks, service charges) read them as service_role.
+grant select, insert, update, delete on public.system_issues to service_role;
+grant select, insert, update, delete on public.payment_settings to service_role;
+grant select, insert, update, delete on public.trading_settings to service_role;
+grant select, insert, update, delete on public.service_charges to service_role;
+grant select, insert, update, delete on public.megapay_webhook_events to service_role;
+notify pgrst, 'reload schema';
