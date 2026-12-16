@@ -23,7 +23,7 @@ export function mpesaPromptFailureMessage(
     lower.includes("ds timeout") ||
     lower.includes("unreachable")
   ) {
-    return "M-Pesa could not reach your phone. Keep the line free, wait a minute, and try again.";
+    return "M-Pesa could not reach your phone. Make sure the Safaricom line is on, has network and is the SIM that receives M-Pesa (on a dual-SIM phone, set it as the active SIM), restart the phone, then try again. You can also use a different Safaricom number.";
   }
   if (lower.includes("no response")) {
     return "The prompt expired before a PIN was entered. Check your phone and try again.";
