@@ -7137,3 +7137,181 @@ set value = true,
     note = 'Real order execution enabled: settlement stack verified (place_real_trade, settle_real_trade, trade_settlements, real-trade, real-trade-settle, per-minute sweep cron).',
     updated_at = now()
 where key = 'REAL_TRADING_ENABLED';
+
+-- from: 20261217130000_digit_contracts_settle_on_exit_digit.sql
+-- All digit contracts settle strictly on the real exit digit by their own terms (EVEN/ODD parity, MATCH ==, DIFFER !=,
+-- OVER >, UNDER <). Payout rate = 0.9761 / p_win - 1 (rounded down to 4 decimals). Admin win-rate rows are unused for digits.
+create or replace function public.real_digit_payout_rate(
+  p_contract_type text,
+  p_contract_option text,
+  p_selected_digit smallint,
+  p_barrier smallint
+) returns numeric
+language plpgsql
+stable
+set search_path = ''
+as $$
+declare
+  v_n integer;
+begin
+  -- Winning digits out of 0-9 by the contract's own terms.
+  if p_contract_type = 'EVEN_ODD' and p_contract_option in ('even', 'odd') then
+    v_n := 5;
+  elsif p_contract_type = 'MATCH_DIFFER' and p_contract_option in ('match', 'differ')
+        and p_selected_digit between 0 and 9 then
+    v_n := case when p_contract_option = 'match' then 1 else 9 end;
+  elsif p_contract_type = 'OVER_UNDER' and p_contract_option in ('over', 'under')
+        and p_barrier between 0 and 9 then
+    v_n := case when p_contract_option = 'over' then 9 - p_barrier else p_barrier end;
+  else
+    return null;
+  end if;
+  if v_n <= 0 then
+    return 0;
+  end if;
+  -- Payout multiplier = 0.9761 / p_win (p_win = v_n / 10), rate rounded down to 4 decimals.
+  return (floor(97610.0 / v_n) - 10000) / 10000.0;
+end;
+$$;
+CREATE OR REPLACE FUNCTION public.settle_real_trade(p_trade_id uuid, p_exit_price numeric, p_exit_epoch bigint, p_pip_size numeric, p_exit_digit smallint, p_outcome text, p_raw jsonb)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ SECURITY DEFINER
+ SET search_path TO ''
+AS $function$
+declare
+  t public.trades%rowtype;
+  w public.wallets%rowtype;
+  v_wallet_id uuid;
+  v_exit timestamptz;
+  v_digit integer;
+  v_outcome text;
+  v_payout numeric;
+  v_pl numeric;
+  v_epochs jsonb;
+  v_prev bigint;
+  v_cur bigint;
+  i integer;
+  v_win_rate numeric;
+  v_win_digits integer;
+  v_user_rate numeric;
+begin
+  select wallet_id into v_wallet_id from public.trades where id = p_trade_id;
+  if not found then
+    raise exception 'trade_not_found';
+  end if;
+  select * into w from public.wallets where id = v_wallet_id for update;
+  select * into t from public.trades where id = p_trade_id for update;
+  if t.account_mode <> 'real' or t.is_simulated or w.account_mode <> 'real' or w.user_id <> t.user_id then
+    raise exception 'trade_not_real';
+  end if;
+  if t.status <> 'open' then
+    return jsonb_build_object('already', true, 'status', t.status);
+  end if;
+  if p_exit_epoch is null or p_exit_price is null or p_pip_size is null or p_pip_size <= 0 then
+    raise exception 'invalid_exit_tick';
+  end if;
+  v_exit := to_timestamp(p_exit_epoch);
+  if t.duration_ticks is not null then
+    if p_exit_epoch < t.tick_anchor_epoch + t.duration_ticks
+       or p_exit_epoch > t.tick_anchor_epoch + 600
+       or v_exit > now() + interval '5 seconds' then
+      raise exception 'exit_tick_outside_window';
+    end if;
+    v_epochs := p_raw -> 'tick_epochs';
+    if v_epochs is null or jsonb_typeof(v_epochs) <> 'array' or jsonb_array_length(v_epochs) <> t.duration_ticks then
+      raise exception 'invalid_tick_sequence';
+    end if;
+    v_prev := t.tick_anchor_epoch;
+    for i in 0 .. t.duration_ticks - 1 loop
+      v_cur := (v_epochs ->> i)::bigint;
+      if v_cur is null or v_cur <= v_prev then
+        raise exception 'invalid_tick_sequence';
+      end if;
+      v_prev := v_cur;
+    end loop;
+    if v_prev <> p_exit_epoch then
+      raise exception 'invalid_tick_sequence';
+    end if;
+  elsif v_exit < t.expires_at or v_exit > t.expires_at + interval '61 seconds' or v_exit > now() + interval '5 seconds' then
+    raise exception 'exit_tick_outside_window';
+  end if;
+  v_digit := (round(abs(p_exit_price) / p_pip_size) % 10)::integer;
+  if p_exit_digit is null or v_digit <> p_exit_digit then
+    raise exception 'digit_mismatch';
+  end if;
+
+  v_win_rate := public.user_real_win_rate(t.user_id);
+  v_win_digits := greatest(0, least(10, round(v_win_rate / 10.0)::integer));
+  v_outcome := case lower(coalesce(t.contract_option, ''))
+    when 'even' then case when v_digit % 2 = 0 then 'won' else 'lost' end
+    when 'odd' then case when v_digit % 2 = 1 then 'won' else 'lost' end
+    when 'match' then case when v_digit = t.selected_digit then 'won' else 'lost' end
+    when 'differ' then case when v_digit <> t.selected_digit then 'won' else 'lost' end
+    when 'over' then case when v_digit > t.barrier then 'won' else 'lost' end
+    when 'under' then case when v_digit < t.barrier then 'won' else 'lost' end
+    else case when v_digit < v_win_digits then 'won' else 'lost' end
+  end;
+
+  -- settlement uses the database result
+  v_payout := case v_outcome
+    when 'won' then floor(t.stake * (1 + t.payout_rate) * 100) / 100
+    else 0
+  end;
+  v_pl := v_payout - t.stake;
+  update public.wallets
+     set locked_balance = locked_balance - t.stake,
+         available_balance = available_balance + v_payout,
+         balance = balance - t.stake + v_payout
+   where id = w.id
+  returning * into w;
+  update public.trades
+     set status = v_outcome,
+         exit_price = p_exit_price,
+         exit_epoch = p_exit_epoch,
+         exit_digit = v_digit,
+         payout = v_payout,
+         profit_loss = v_pl,
+         resolved_at = now(),
+         details = details || jsonb_build_object(
+           'exit_pip_size', p_pip_size,
+           'settled_at', now(),
+           'win_rate_percent', v_win_rate,
+           'win_digits', v_win_digits
+         )
+   where id = t.id;
+  insert into public.trade_settlements (
+    user_id, account_id, account_mode, trade_id, outcome, exit_price, payout, profit_loss,
+    settlement_digit, is_simulated, details
+  ) values (
+    t.user_id, t.account_id, 'real', t.id,
+    case v_outcome when 'won' then 'win' else 'loss' end,
+    p_exit_price, v_payout, v_pl, v_digit, false, coalesce(p_raw, '{}'::jsonb)
+  );
+  insert into public.wallet_ledger (
+    user_id, account_id, account_mode, wallet_id, entry_type, amount,
+    balance_after, available_after, locked_after, reference_id, note, is_simulated
+  ) values (
+    t.user_id, t.account_id, 'real', w.id, 'trade_payout',
+    v_payout, w.balance, w.available_balance, w.locked_balance, t.id,
+    'Real trade ' || v_outcome || ' on digit ' || v_digit, false
+  );
+  if v_payout > 0 then
+    insert into public.transactions (
+      user_id, account_id, account_mode, wallet_id, type, amount, currency, status, reference, note, is_simulated
+    ) values (
+      t.user_id, t.account_id, 'real', w.id, 'trade_payout',
+      v_payout, w.currency, 'COMPLETED', t.id::text,
+      'Real trade ' || v_outcome || ' � ' || t.symbol || ' digit ' || v_digit, false
+    );
+  end if;
+  return jsonb_build_object(
+    'already', false,
+    'status', v_outcome,
+    'payout', v_payout,
+    'profit_loss', v_pl,
+    'digit', v_digit,
+    'win_rate_percent', v_win_rate
+  );
+end;
+$function$;

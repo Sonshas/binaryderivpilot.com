@@ -43,39 +43,44 @@ function settle(
 }
 
 describe("calculateTradeResult / settleDigitContract (admin 90% account rule)", () => {
-  it("wins on 0–8 and loses on 9 for EVEN / ODD", () => {
-    for (const d of [0, 1, 2, 3, 4, 5, 6, 7, 8]) {
-      expect(calculateTradeResult("EVEN", null, d)).toBe("WIN");
-      expect(calculateTradeResult("ODD", null, d)).toBe("WIN");
-      expect(settle("EVEN_ODD", "even", d)).toBe("won");
-      expect(settle("EVEN_ODD", "odd", d)).toBe("won");
+  it("EVEN wins on even exit digits and ODD wins on odd exit digits", () => {
+    for (const d of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+      const even = d % 2 === 0;
+      expect(calculateTradeResult("EVEN", null, d)).toBe(even ? "WIN" : "LOSS");
+      expect(calculateTradeResult("ODD", null, d)).toBe(even ? "LOSS" : "WIN");
+      expect(settle("EVEN_ODD", "even", d)).toBe(even ? "won" : "lost");
+      expect(settle("EVEN_ODD", "odd", d)).toBe(even ? "lost" : "won");
     }
-    expect(calculateTradeResult("EVEN", null, 9)).toBe("LOSS");
-    expect(calculateTradeResult("ODD", null, 9)).toBe("LOSS");
-    expect(settle("EVEN_ODD", "even", 9)).toBe("lost");
-    expect(settle("EVEN_ODD", "odd", 9)).toBe("lost");
   });
 
-  it("MATCH / DIFFER follow the same 90% digit rule", () => {
+  it("MATCH wins only on the selected digit and DIFFER on every other digit", () => {
     expect(calculateTradeResult("MATCH", 7, 7)).toBe("WIN");
-    expect(calculateTradeResult("MATCH", 7, 6)).toBe("WIN");
+    expect(calculateTradeResult("MATCH", 7, 6)).toBe("LOSS");
     expect(calculateTradeResult("MATCH", 7, 9)).toBe("LOSS");
-    expect(calculateTradeResult("DIFFER", 7, 7)).toBe("WIN");
-    expect(calculateTradeResult("DIFFER", 7, 9)).toBe("LOSS");
+    expect(calculateTradeResult("DIFFER", 7, 7)).toBe("LOSS");
+    expect(calculateTradeResult("DIFFER", 7, 9)).toBe("WIN");
+    expect(calculateTradeResult("DIFFER", 7, 6)).toBe("WIN");
     expect(settle("MATCH_DIFFER", "match", 7, { selectedDigit: 7 })).toBe(
       "won",
+    );
+    expect(settle("MATCH_DIFFER", "match", 6, { selectedDigit: 7 })).toBe(
+      "lost",
     );
     expect(settle("MATCH_DIFFER", "differ", 6, { selectedDigit: 7 })).toBe(
       "won",
     );
+    expect(settle("MATCH_DIFFER", "differ", 7, { selectedDigit: 7 })).toBe(
+      "lost",
+    );
   });
 
-  it("OVER / UNDER follow the same 90% digit rule", () => {
+  it("OVER wins on digits above the barrier and UNDER on digits below it", () => {
     expect(calculateTradeResult("OVER", 5, 6)).toBe("WIN");
-    expect(calculateTradeResult("OVER", 5, 9)).toBe("LOSS");
-    expect(calculateTradeResult("OVER", 5, 5)).toBe("WIN");
-    expect(calculateTradeResult("OVER", 5, 4)).toBe("WIN");
+    expect(calculateTradeResult("OVER", 5, 9)).toBe("WIN");
+    expect(calculateTradeResult("OVER", 5, 5)).toBe("LOSS");
+    expect(calculateTradeResult("OVER", 5, 4)).toBe("LOSS");
     expect(calculateTradeResult("UNDER", 5, 4)).toBe("WIN");
+    expect(calculateTradeResult("UNDER", 5, 5)).toBe("LOSS");
     expect(calculateTradeResult("UNDER", 5, 9)).toBe("LOSS");
   });
 
@@ -97,7 +102,7 @@ describe("calculateTradeResult / settleDigitContract (admin 90% account rule)", 
         barrier: null,
         exitPrice: 1234.57,
       }),
-    ).toBe("won");
+    ).toBe("lost");
   });
 });
 
@@ -114,17 +119,44 @@ function selection(
   };
 }
 
-describe("digitPayoutRate (flat 0.9522 profit)", () => {
-  it("pays 0.9522 on every contract that can win", () => {
+describe("digitPayoutRate (0.9761 / true win probability)", () => {
+  it("derives the payout from each contract's true probability", () => {
     expect(winProbability(selection("EVEN_ODD", "even"))).toBe(0.5);
+    expect(winProbability(selection("MATCH_DIFFER", "match", 7))).toBe(0.1);
+    expect(winProbability(selection("MATCH_DIFFER", "differ", 7))).toBe(0.9);
+    expect(winProbability(selection("OVER_UNDER", "over", 4))).toBe(0.5);
+    expect(winProbability(selection("OVER_UNDER", "under", 4))).toBe(0.4);
     expect(digitPayoutRate(selection("EVEN_ODD", "even"))).toBe(0.9522);
-    expect(digitPayoutRate(selection("MATCH_DIFFER", "match", 7))).toBe(0.9522);
+    expect(digitPayoutRate(selection("EVEN_ODD", "odd"))).toBe(0.9522);
+    expect(digitPayoutRate(selection("MATCH_DIFFER", "match", 7))).toBe(8.761);
     expect(digitPayoutRate(selection("MATCH_DIFFER", "differ", 7))).toBe(
-      0.9522,
+      0.0845,
     );
     expect(digitPayoutRate(selection("OVER_UNDER", "over", 4))).toBe(0.9522);
+    expect(digitPayoutRate(selection("OVER_UNDER", "under", 4))).toBe(1.4402);
+    expect(digitPayoutRate(selection("OVER_UNDER", "over", 8))).toBe(8.761);
+    expect(digitPayoutRate(selection("OVER_UNDER", "under", 9))).toBe(0.0845);
     expect(contractCanWin(selection("OVER_UNDER", "over", 9))).toBe(false);
     expect(digitPayoutRate(selection("OVER_UNDER", "over", 9))).toBe(0);
+    expect(contractCanWin(selection("OVER_UNDER", "under", 0))).toBe(false);
+    expect(digitPayoutRate(selection("OVER_UNDER", "under", 0))).toBe(0);
+  });
+
+  it("keeps the same expected return (0.9761) on every contract that can win", () => {
+    for (const [contractType, options] of Object.entries(
+      DIGIT_CONTRACT_OPTIONS,
+    ) as Array<[DigitContractType, DigitContractOption[]]>) {
+      for (const contractOption of options) {
+        for (let d = 0; d <= 9; d += 1) {
+          const sel = selection(contractType, contractOption, d);
+          if (!contractCanWin(sel)) continue;
+          const expected =
+            winProbability(sel) * (1 + digitPayoutRate(sel));
+          expect(expected).toBeLessThanOrEqual(0.9761 + 1e-9);
+          expect(expected).toBeGreaterThan(0.9761 - 0.001);
+        }
+      }
+    }
   });
 
   it("never exceeds MAX_PAYOUT_RATE and is never negative", () => {

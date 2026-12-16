@@ -12,12 +12,24 @@ import { settledResult } from '@/domain/trade-result'
 
 const settleMigration = hostSchemaSection(hostSchema, '20261008140000_admin_win_rate_settlement.sql')
 
-function expectedAccount(_kind: DigitContractKind, _target: number, digit: number): 'WIN' | 'LOSS' {
-  return digit >= 0 && digit <= 8 ? 'WIN' : 'LOSS'
+function expectedAccount(kind: DigitContractKind, target: number, digit: number): 'WIN' | 'LOSS' {
+  const win =
+    kind === 'EVEN'
+      ? digit % 2 === 0
+      : kind === 'ODD'
+        ? digit % 2 === 1
+        : kind === 'MATCH'
+          ? digit === target
+          : kind === 'DIFFER'
+            ? digit !== target
+            : kind === 'OVER'
+              ? digit > target
+              : digit < target
+  return win ? 'WIN' : 'LOSS'
 }
 
-describe('calculateTradeResult (admin 90% account rule)', () => {
-  it('wins on digits 0–8 and loses on 9 for every contract', () => {
+describe('calculateTradeResult (every contract settles on the exit digit by its own terms)', () => {
+  it('EVEN/ODD by parity, MATCH ==, DIFFER !=, OVER >, UNDER < the target', () => {
     for (const kind of DIGIT_CONTRACT_KINDS) {
       for (let target = 0; target <= 9; target += 1) {
         for (let digit = 0; digit <= 9; digit += 1) {
@@ -28,8 +40,8 @@ describe('calculateTradeResult (admin 90% account rule)', () => {
   })
 })
 
-describe('settleDigitContract (admin 90% account outcome)', () => {
-  it('uses digits 0–8 won / 9 lost for every trade type', () => {
+describe('settleDigitContract (settles on the exit digit)', () => {
+  it('settles every trade type by its own terms', () => {
     for (const kind of DIGIT_CONTRACT_KINDS) {
       for (let target = 0; target <= 9; target += 1) {
         const selection = selectionForKind(kind, target)
@@ -43,40 +55,35 @@ describe('settleDigitContract (admin 90% account outcome)', () => {
 })
 
 describe('settledResult', () => {
-  it('uses the account 90% rule on the exit digit', () => {
-    expect(
-      settledResult({
-        status: 'won',
-        contractType: 'EVEN_ODD',
-        contractOption: 'even',
-        selectedDigit: null,
-        barrier: null,
-        exitDigit: 2,
-      }),
-    ).toBe('WIN')
-    expect(
-      settledResult({
-        status: 'lost',
-        contractType: 'EVEN_ODD',
-        contractOption: 'even',
-        selectedDigit: null,
-        barrier: null,
-        exitDigit: 9,
-      }),
-    ).toBe('LOSS')
-    expect(
-      settledResult({
-        status: 'won',
-        contractType: 'MATCH_DIFFER',
-        contractOption: 'match',
-        selectedDigit: 7,
-        barrier: null,
-        exitDigit: 3,
-      }),
-    ).toBe('WIN')
+  it('shows the outcome the account was paid on, which matches the exit digit for current rules', () => {
+    for (const kind of DIGIT_CONTRACT_KINDS) {
+      for (let target = 0; target <= 9; target += 1) {
+        const selection = selectionForKind(kind, target)
+        for (let digit = 0; digit <= 9; digit += 1) {
+          const outcome = settleDigitContract({ ...selection, exitPrice: 0, exitDigit: digit })
+          expect(settledResult({ status: outcome, ...selection, exitDigit: digit })).toBe(
+            expectedAccount(kind, target, digit),
+          )
+        }
+      }
+    }
+  })
+
+  it('keeps the stored result of older trades and maps open / refunded states', () => {
+    const base = {
+      contractType: 'EVEN_ODD' as const,
+      contractOption: 'even' as const,
+      selectedDigit: null,
+      barrier: null,
+      exitDigit: 7,
+    }
+    expect(settledResult({ ...base, status: 'won' })).toBe('WIN')
+    expect(settledResult({ ...base, status: 'lost' })).toBe('LOSS')
+    expect(settledResult({ ...base, status: 'open' })).toBe('OPEN')
+    expect(settledResult({ ...base, status: 'cancelled' })).toBe('REFUNDED')
+    expect(settledResult({ ...base, status: 'tie' })).toBe('REFUNDED')
   })
 })
-
 describe('SQL settle_real_trade rule', () => {
   it('uses admin REAL_WIN_RATE_PERCENT (no natural contract branches)', () => {
     const sql = settleMigration.replace(/\s+/g, ' ')

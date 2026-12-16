@@ -1,6 +1,7 @@
 import {
   STANDARD_PAYOUT_RATE,
   contractCanWin,
+  digitPayoutRate,
   payoutFor,
   type DigitContractSelection,
 } from "@/domain/digit-contracts";
@@ -150,7 +151,7 @@ export function winRatePercentForMode(
 
 export function quotedProfitRate(selection: DigitContractSelection): number {
   if (!contractCanWin(selection)) return 0;
-  return readTradeSettings().payoutPercent / 100;
+  return digitPayoutRate(selection);
 }
 
 export function quotedPayout(

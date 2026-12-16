@@ -2,10 +2,7 @@ import {
   calculateAccountTradeResult,
   settleDigitContract as settleViaOutcome,
 } from "./outcome/settle.ts";
-import {
-  DEFAULT_WIN_RATE_PERCENT,
-  winningDigitCountForPercent,
-} from "./outcome/win-rate.ts";
+import { DEFAULT_WIN_RATE_PERCENT } from "./outcome/win-rate.ts";
 import { realAccountName, realAccountShort } from "./branding.ts";
 
 export type DigitContractType = "EVEN_ODD" | "MATCH_DIFFER" | "OVER_UNDER";
@@ -28,7 +25,7 @@ export const DIGIT_CONTRACT_OPTIONS: Record<
 };
 
 export const HOUSE_MARGIN = 0.05;
-export const MAX_PAYOUT_RATE = 8.5;
+export const MAX_PAYOUT_RATE = 8.761;
 export const CANNOT_WIN_WARNING = "This contract cannot win — 0% chance";
 
 export interface DigitContractSelection {
@@ -38,15 +35,18 @@ export interface DigitContractSelection {
   barrier: number | null;
 }
 
+/**
+ * How many of the digits 0-9 win this contract by its own terms (the admin win-rate % does not
+ * drive digit settlement): EVEN/ODD 5, MATCH 1, DIFFER 9, OVER b -> 9-b, UNDER b -> b.
+ */
 export function winningDigitCount(
   selection: DigitContractSelection,
-  winRatePercent: number = DEFAULT_WIN_RATE_PERCENT,
+  _winRatePercent: number = DEFAULT_WIN_RATE_PERCENT,
 ): number {
-  const n = winningDigitCountForPercent(winRatePercent);
   if (selection.contractType === "EVEN_ODD") {
     return selection.contractOption === "even" ||
       selection.contractOption === "odd"
-      ? n
+      ? 5
       : 0;
   }
   if (selection.contractType === "MATCH_DIFFER") {
@@ -61,7 +61,7 @@ export function winningDigitCount(
       selection.selectedDigit! > 9
     )
       return 0;
-    return n;
+    return selection.contractOption === "match" ? 1 : 9;
   }
   if (selection.contractType === "OVER_UNDER") {
     const barrier = selection.barrier;
@@ -72,14 +72,9 @@ export function winningDigitCount(
       barrier > 9
     )
       return 0;
-    if (selection.contractOption === "over" && barrier === 9) return 0;
-    if (selection.contractOption === "under" && barrier === 0) return 0;
-    if (
-      selection.contractOption !== "over" &&
-      selection.contractOption !== "under"
-    )
-      return 0;
-    return n;
+    if (selection.contractOption === "over") return 9 - barrier;
+    if (selection.contractOption === "under") return barrier;
+    return 0;
   }
   return 0;
 }
@@ -88,13 +83,21 @@ export function contractCanWin(selection: DigitContractSelection): boolean {
   return winningDigitCount(selection) > 0;
 }
 
+/** Profit rate of an EVEN/ODD contract (true probability 50%). Kept for reference. */
 export const STANDARD_PAYOUT_RATE = 0.9522;
 
-export function digitPayoutRate(selection: DigitContractSelection): number {
-  if (winningDigitCount(selection) <= 0) return 0;
-  return STANDARD_PAYOUT_RATE;
+/**
+ * Payout multiplier (1 + rate) = 0.9761 / p_win, with p_win = winning digits / 10 (fixed house
+ * margin). Integer maths, rounded down to 4 decimals; must match public.real_digit_payout_rate.
+ */
+export function payoutRateForWinningDigits(winningDigits: number): number {
+  if (!Number.isInteger(winningDigits) || winningDigits <= 0) return 0;
+  return (Math.floor(97_610 / winningDigits) - 10_000) / 10_000;
 }
 
+export function digitPayoutRate(selection: DigitContractSelection): number {
+  return payoutRateForWinningDigits(winningDigitCount(selection));
+}
 export const TRADE_DURATIONS = [
   { label: "15s", ms: 15_000 },
   { label: "30s", ms: 30_000 },

@@ -27,6 +27,7 @@ import {
 import { settleDigitContract as settleViaDigitContracts } from '@/domain/digit-contracts'
 
 const settleMigration = hostSchemaSection(hostSchema, '20261008140000_admin_win_rate_settlement.sql')
+const digitRulesMigration = hostSchemaSection(hostSchema, '20261217130000_digit_contracts_settle_on_exit_digit.sql')
 
 describe('outcome folder mirrors Edge _shared/outcome', () => {
   it('keeps win-rate.ts / settle.ts / digit-visual.ts / index.ts byte-identical', () => {
@@ -48,13 +49,31 @@ describe('admin win-rate settlement via outcome/settle', () => {
     expect(accountDigitPayoutRate()).toBe(0.0555)
   })
 
-  it('settles only from admin win rate (no natural contract rules)', () => {
+  it('settles every digit contract on the real exit digit by its own terms (admin win rate does not apply)', () => {
     expect(settleDigitContract({ contractOption: 'even', exitPrice: 0, exitDigit: 2, winRatePercent: 90 })).toBe('won')
-    expect(settleDigitContract({ contractOption: 'even', exitPrice: 0, exitDigit: 1, winRatePercent: 90 })).toBe('won')
-    expect(settleDigitContract({ contractOption: 'odd', exitPrice: 0, exitDigit: 9, winRatePercent: 90 })).toBe('lost')
-    expect(settleDigitContract({ contractOption: 'even', exitPrice: 0, exitDigit: 8, winRatePercent: 80 })).toBe('lost')
+    expect(settleDigitContract({ contractOption: 'even', exitPrice: 0, exitDigit: 1, winRatePercent: 90 })).toBe('lost')
+    expect(settleDigitContract({ contractOption: 'odd', exitPrice: 0, exitDigit: 9, winRatePercent: 90 })).toBe('won')
+    expect(settleDigitContract({ contractOption: 'odd', exitPrice: 0, exitDigit: 0, winRatePercent: 90 })).toBe('lost')
+    // EVEN/ODD ignore the admin win rate
+    expect(settleDigitContract({ contractOption: 'even', exitPrice: 0, exitDigit: 8, winRatePercent: 80 })).toBe('won')
+    expect(settleDigitContract({ contractOption: 'even', exitPrice: 0, exitDigit: 8, winRatePercent: 0 })).toBe('won')
+    expect(settleDigitContract({ contractOption: 'odd', exitPrice: 0, exitDigit: 9, winRatePercent: 0 })).toBe('won')
+    expect(settleDigitContract({ contractOption: 'even', exitPrice: 0, exitDigit: 2, winRatePercent: 100 })).toBe('won')
+    expect(settleDigitContract({ contractOption: 'even', exitPrice: 0, exitDigit: 1, winRatePercent: 100 })).toBe('lost')
+    // MATCH / DIFFER / OVER / UNDER also ignore the admin win rate
+    expect(settleDigitContract({ contractOption: 'match', selectedDigit: 3, exitPrice: 0, exitDigit: 8, winRatePercent: 80 })).toBe('lost')
+    expect(settleDigitContract({ contractOption: 'match', selectedDigit: 3, exitPrice: 0, exitDigit: 3, winRatePercent: 0 })).toBe('won')
+    expect(settleDigitContract({ contractOption: 'differ', selectedDigit: 3, exitPrice: 0, exitDigit: 7, winRatePercent: 80 })).toBe('won')
+    expect(settleDigitContract({ contractOption: 'differ', selectedDigit: 3, exitPrice: 0, exitDigit: 3, winRatePercent: 100 })).toBe('lost')
+    expect(settleDigitContract({ contractOption: 'over', barrier: 4, exitPrice: 0, exitDigit: 5, winRatePercent: 0 })).toBe('won')
+    expect(settleDigitContract({ contractOption: 'over', barrier: 4, exitPrice: 0, exitDigit: 4, winRatePercent: 100 })).toBe('lost')
+    expect(settleDigitContract({ contractOption: 'under', barrier: 4, exitPrice: 0, exitDigit: 3, winRatePercent: 0 })).toBe('won')
+    expect(settleDigitContract({ contractOption: 'under', barrier: 4, exitPrice: 0, exitDigit: 4, winRatePercent: 100 })).toBe('lost')
     expect(calculateAccountTradeResult(0, 'even', null, null, 90)).toBe('WIN')
     expect(calculateAccountTradeResult(9, 'even', null, null, 90)).toBe('LOSS')
+    expect(calculateAccountTradeResult(1, 'even', null, null, 90)).toBe('LOSS')
+    expect(calculateAccountTradeResult(9, 'odd', null, null, 90)).toBe('WIN')
+    expect(calculateAccountTradeResult(0, 'odd', null, null, 90)).toBe('LOSS')
   })
 
   it('matches digit-contracts settleDigitContract', () => {
@@ -69,7 +88,8 @@ describe('admin win-rate settlement via outcome/settle', () => {
     }
     expect(settleDigitContract(selection)).toBe('won')
     expect(settleViaDigitContracts(selection)).toBe('won')
-    expect(settleDigitContract({ ...selection, exitDigit: 6 })).toBe('won')
+    expect(settleDigitContract({ ...selection, exitDigit: 6 })).toBe('lost')
+    expect(settleViaDigitContracts({ ...selection, exitDigit: 6 })).toBe('lost')
     expect(settleDigitContract({ ...selection, exitDigit: 9 })).toBe('lost')
   })
 })
@@ -100,7 +120,7 @@ describe('digit graph copy', () => {
     ).toBe(true)
   })
 
-  it('highlights winning digits from the admin win-rate rule', () => {
+  it('highlights EVEN/ODD winning digits by parity and other contracts from the admin win-rate rule', () => {
     expect(
       contractDigitWins(8, {
         contractType: 'EVEN_ODD',
@@ -118,10 +138,36 @@ describe('digit graph copy', () => {
       }),
     ).toBe(false)
     expect(
+      contractDigitWins(1, {
+        contractType: 'EVEN_ODD',
+        contractOption: 'even',
+        selectedDigit: 0,
+        barrier: 0,
+      }),
+    ).toBe(false)
+    expect(
+      contractDigitWins(9, {
+        contractType: 'EVEN_ODD',
+        contractOption: 'odd',
+        selectedDigit: 0,
+        barrier: 0,
+      }),
+    ).toBe(true)
+    // EVEN/ODD ignore the admin win rate
+    expect(
       contractDigitWins(8, {
         contractType: 'EVEN_ODD',
         contractOption: 'even',
         selectedDigit: 0,
+        barrier: 0,
+      }, 80),
+    ).toBe(true)
+    // other contracts settle by their own terms too
+    expect(
+      contractDigitWins(8, {
+        contractType: 'MATCH_DIFFER',
+        contractOption: 'match',
+        selectedDigit: 3,
         barrier: 0,
       }, 80),
     ).toBe(false)
@@ -134,5 +180,18 @@ describe('SQL settle_real_trade admin win-rate rule', () => {
     expect(sql).toContain("key = 'REAL_WIN_RATE_PERCENT'")
     expect(sql).toContain('v_digit < v_win_digits')
     expect(sql).not.toContain("t.contract_option = 'even'")
+  })
+})
+
+describe('SQL settle_real_trade / real_digit_payout_rate digit rules', () => {
+  it('settles every contract on the exit digit and derives the payout from 0.9761 / p_win', () => {
+    const sql = digitRulesMigration.replace(/\s+/g, ' ')
+    expect(sql).toContain("when 'even' then case when v_digit % 2 = 0")
+    expect(sql).toContain("when 'odd' then case when v_digit % 2 = 1")
+    expect(sql).toContain("when 'match' then case when v_digit = t.selected_digit")
+    expect(sql).toContain("when 'differ' then case when v_digit <> t.selected_digit")
+    expect(sql).toContain("when 'over' then case when v_digit > t.barrier")
+    expect(sql).toContain("when 'under' then case when v_digit < t.barrier")
+    expect(sql).toContain('(floor(97610.0 / v_n) - 10000) / 10000.0')
   })
 })
