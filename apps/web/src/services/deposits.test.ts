@@ -104,4 +104,12 @@ describe('depositService provider selection', () => {
     if (started.ok) return
     expect(started.error).toMatch(/did not send the prompt/)
   })
+
+  it('does not call a failed send "deposits unavailable" when the edge returns no usable body', async () => {
+    const started = await depositService.startDeposit('daraja', 1600, '254712345678')
+    expect(started.ok).toBe(false)
+    if (started.ok) return
+    expect(started.error).toMatch(/did not send the prompt/)
+    expect(started.error).not.toMatch(/temporarily unavailable/i)
+  })
 })

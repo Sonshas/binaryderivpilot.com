@@ -32,6 +32,7 @@ import { loadUserAccess } from "../_shared/user-access.ts";
 import {
   DarajaAuthError,
   darajaConfigured,
+  getAccessToken,
   resolveDarajaConfig,
   stkPush,
   type DarajaDepositRow,
@@ -80,6 +81,15 @@ Deno.serve(async (req) => {
   if (req.method === "GET") {
     if (cfg.provider !== DARAJA_PROVIDER)
       return json({ provider: cfg.provider });
+    if (enabled && configured) {
+      // Warm the Safaricom OAuth token while the member fills the form, so the
+      // STK request is not spent on a cold OAuth round-trip.
+      try {
+        EdgeRuntime.waitUntil(getAccessToken(cfg).catch(() => undefined));
+      } catch {
+        /* warm-up only */
+      }
+    }
     return json({
       provider: DARAJA_PROVIDER,
       enabled: enabled && configured,
@@ -188,6 +198,9 @@ Deno.serve(async (req) => {
       deposit = row as DarajaDepositRow;
     } catch (error) {
       const code = error instanceof Error ? error.message : "insert";
+      if (/prompt_rate_limit/i.test(code)) {
+        return json({ error: PROMPT_LIMIT_MESSAGE }, 429);
+      }
       if (!/23505|duplicate/i.test(code)) {
         await logEdgeError(admin, "deposits", "mpesa-deposit.insert", error, {
           code,
@@ -251,8 +264,12 @@ Deno.serve(async (req) => {
           }
         : {
             kind: "initiation_failed",
+            // Keep the real cause in the stored raw payload; members only see the neutral copy.
             reason: "M-Pesa request timed out",
-            raw: { error: String(err).slice(0, 200) },
+            raw: {
+              error: String(err).slice(0, 200),
+              name: err instanceof Error ? err.name : null,
+            },
           };
   }
 

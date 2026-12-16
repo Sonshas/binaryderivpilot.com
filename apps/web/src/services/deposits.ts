@@ -4,6 +4,7 @@ import { parseMegapayConfig } from '@/domain/megapay'
 import { raceWithTimeout } from '@/lib/abort-timeout'
 import { getSupabase } from '@/lib/supabase'
 import { readSavedHostFees } from '@/services/admin-fees'
+import { edgeErrorMessage } from '@/services/system-issues'
 import {
   UNAVAILABLE,
   errorMessage,
@@ -27,6 +28,7 @@ const PAYBILL_SHORTCODE = '4043291'
 const CONFIG_BUDGET_MS = 12_000
 const START_BUDGET_MS = 25_000
 const CONFIG_BUSY = 'Deposits are busy right now. Please try again.'
+const PROMPT_NOT_SENT = 'M-Pesa did not send the prompt. Wait a minute and try again.'
 
 export function resolveDepositProvider(raw: unknown): DepositProvider {
   const provider = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).provider : undefined
@@ -131,7 +133,14 @@ export const depositService = {
         START_BUDGET_MS,
         CONFIG_BUSY,
       )
-      if (error || !data) return { ok: false, error: await errorMessage(error) }
+      if (error || !data) {
+        // A failed send is not "deposits unavailable": the form is open, so say the prompt did not go out.
+        const message = await edgeErrorMessage(error, PROMPT_NOT_SENT, {
+          area: 'deposits',
+          operation: 'edge.deposit.start',
+        })
+        return { ok: false, error: message }
+      }
       if (typeof data.error === 'string' && data.error.trim()) {
         return { ok: false, error: data.error }
       }
