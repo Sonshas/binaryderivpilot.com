@@ -18,7 +18,6 @@ import {
 import { createId, nowIso } from '@/lib/ids'
 import { quotedPayout, quotedProfitRate, readTradeSettings } from '@/lib/trade-settings'
 import { demoWinRatePercent } from '@/lib/simulated-sync'
-import { DEFAULT_WIN_RATE_PERCENT } from '@/domain/outcome/win-rate'
 import { extractLastDigit } from '@/providers/market-data/deriv-digits'
 import {
   firstTickAtOrAfter,
@@ -239,7 +238,7 @@ function settleDemoTickTrade(trade: Trade, durationTicks: number, anchorMs: numb
       barrier: trade.barrier,
       exitPrice: found.exit.price,
       exitDigit,
-      winRatePercent: demoWinRatePercent(DEFAULT_WIN_RATE_PERCENT),
+      winRatePercent: demoWinRatePercent(readTradeSettings().demoWinRatePercent),
     })
     return closeDemoTrade(trade, outcome, found.exit.price, exitDigit, now)
   }

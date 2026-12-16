@@ -80,11 +80,29 @@ export function setServerDemoWinRate(value: unknown): void {
 // Supabase wiring
 // ---------------------------------------------------------------------------
 
-async function loadWinRate(): Promise<void> {
+/**
+ * Only a per-user override set by the superadmin replaces the admin Trade settings demo win rate;
+ * with no override the Trade settings value (DEMO_WIN_RATE_PERCENT) applies.
+ */
+async function loadWinRate(userId: string): Promise<void> {
   const client = getSupabase()
   if (!client) return
-  const { data, error } = await client.rpc('my_simulated_win_rate')
-  if (!error) setServerDemoWinRate(data)
+  // Not in the generated client types; the RLS policy lets a user read their own row.
+  const untyped = client as unknown as {
+    from(table: string): {
+      select(columns: string): {
+        eq(column: string, value: string): {
+          maybeSingle(): PromiseLike<{ data: { win_rate_percent?: unknown } | null; error: unknown }>
+        }
+      }
+    }
+  }
+  const { data, error } = await untyped
+    .from('simulated_win_rate_overrides')
+    .select('win_rate_percent')
+    .eq('user_id', userId)
+    .maybeSingle()
+  if (!error) setServerDemoWinRate(data?.win_rate_percent ?? null)
 }
 
 async function syncBalance(email: string): Promise<void> {
@@ -121,7 +139,7 @@ export function startSimulatedSync(
     running = running.then(() => (stopped ? undefined : syncBalance(email))).catch(() => undefined)
   }
   const refreshRate = () => {
-    void loadWinRate().catch(() => undefined)
+    void loadWinRate(userId).catch(() => undefined)
   }
 
   sync()
