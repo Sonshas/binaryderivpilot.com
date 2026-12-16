@@ -27,7 +27,7 @@ const PAYBILL_BUSINESS_NAME = 'Phone Mart Communication'
 const PAYBILL_SHORTCODE = '4043291'
 /** Match the browser Edge fetch budget; 5s left cold starts on "busy". */
 const CONFIG_BUDGET_MS = 12_000
-const START_BUDGET_MS = 25_000
+const START_BUDGET_MS = 45_000
 const CONFIG_BUSY = 'Deposits are busy right now. Please try again.'
 const PROMPT_NOT_SENT = 'M-Pesa did not send the prompt. Wait a minute and try again.'
 

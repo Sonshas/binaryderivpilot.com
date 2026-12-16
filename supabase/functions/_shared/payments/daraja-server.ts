@@ -148,7 +148,7 @@ export function stkPush(
       accountReference: copy?.accountReference ?? cfg.accountReference,
       description: copy?.description ?? DEFAULT_TRANSACTION_DESC,
     }),
-    20_000,
+    30_000,
   )
 }
 
