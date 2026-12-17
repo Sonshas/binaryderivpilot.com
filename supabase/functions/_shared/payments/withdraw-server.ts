@@ -304,7 +304,7 @@ export function requestErrorMessage(
       return {
         status: 503,
         error:
-          "Withdrawals are paused for maintenance. Please try again later.",
+          "Withdrawals temporarily unavailable",
       };
     case "account_suspended":
       return {

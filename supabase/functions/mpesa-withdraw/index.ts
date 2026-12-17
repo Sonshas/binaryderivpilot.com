@@ -23,7 +23,7 @@ import {
   processingTimeCopy,
   validateWithdrawalAmountUsd,
 } from "../_shared/withdrawals.ts";
-import { callRequestWithdrawal, readFlag, readRealWallet } from "../_shared/direct-money.ts";
+import { callRequestWithdrawal, readRealWallet } from "../_shared/direct-money.ts";
 import { loadUserAccess } from "../_shared/user-access.ts";
 
 const UNAVAILABLE = "Withdrawals temporarily unavailable";
@@ -37,26 +37,8 @@ Deno.serve(async (req) => {
   if (!user) return json({ error: "Sign in to withdraw." }, 401);
   const cfg = await resolveWithdrawConfig(admin);
 
-  let enabled = true;
-  try {
-    const flag = await readFlag("REAL_WITHDRAWALS_ENABLED");
-    enabled = flag == null || flag === true;
-  } catch (err) {
-    console.error(
-      "withdraw.flag",
-      err instanceof Error ? err.message : "error",
-    );
-    try {
-      const { data: flag } = await admin
-        .from("feature_flags")
-        .select("value")
-        .eq("key", "REAL_WITHDRAWALS_ENABLED")
-        .maybeSingle();
-      enabled = flag == null || flag.value === true;
-    } catch {
-      enabled = true;
-    }
-  }
+  // Withdrawals are never paused globally; per-account control is users.withdrawals_enabled below.
+  const enabled = true;
   const activeMode = b2cActive(cfg) ? "daraja_b2c" : "manual";
 
   if (req.method === "GET") {
@@ -74,21 +56,10 @@ Deno.serve(async (req) => {
       min_usd: minUsdFor(cfg),
       fee_kes: cfg.feeKes,
       processing_copy: processingTimeCopy(activeMode),
-      message: enabled
-        ? null
-        : "Withdrawals are paused for maintenance. Please try again later.",
+      message: null,
     });
   }
   if (req.method !== "POST") return json({ error: "Method not allowed" }, 405);
-  if (!enabled)
-    return json(
-      {
-        error:
-          "Withdrawals are paused for maintenance. Please try again later.",
-      },
-      503,
-    );
-
   const access = await loadUserAccess(admin, user.id);
   if (!access || access.accountStatus === "suspended") {
     return json({ error: "This account cannot withdraw right now." }, 403);

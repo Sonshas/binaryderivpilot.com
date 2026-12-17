@@ -7522,3 +7522,41 @@ set value = true,
     note = 'Real withdrawals enabled: users can request M-Pesa withdrawals (manual or B2C per admin withdraw settings). Set false to pause new requests.',
     updated_at = now()
 where key = 'REAL_WITHDRAWALS_ENABLED';
+
+-- from: 20261217210000_remove_withdrawals_global_pause.sql
+-- Withdrawals are no longer gated by a global kill switch (it produced "paused for maintenance").
+-- Per-account control stays in users.withdrawals_enabled. Strip the REAL_WITHDRAWALS_ENABLED check
+-- from every function that has it and keep the flag true.
+update public.feature_flags
+set value = true,
+    note = 'Unused: withdrawals are no longer gated by this flag (per-account users.withdrawals_enabled still applies).',
+    updated_at = now()
+where key = 'REAL_WITHDRAWALS_ENABLED';
+
+do $do$
+declare
+  r record;
+  v_def text;
+  v_new text;
+begin
+  for r in
+    select p.oid
+    from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public'
+      and p.prokind = 'f'
+      and pg_get_functiondef(p.oid) like '%REAL_WITHDRAWALS_ENABLED%'
+  loop
+    v_def := pg_get_functiondef(r.oid);
+    v_new := regexp_replace(
+      v_def,
+      'if not coalesce\(\(select value from public\.feature_flags where key = ''REAL_WITHDRAWALS_ENABLED''\), true\) then\s*raise exception ''withdrawals_paused'';\s*end if;',
+      '',
+      'g'
+    );
+    if v_new <> v_def then
+      execute v_new;
+    end if;
+  end loop;
+end
+$do$;
