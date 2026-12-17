@@ -7515,3 +7515,10 @@ begin
   );
 end;
 $function$;
+
+-- from: 20261217200000_enable_real_withdrawals.sql
+update public.feature_flags
+set value = true,
+    note = 'Real withdrawals enabled: users can request M-Pesa withdrawals (manual or B2C per admin withdraw settings). Set false to pause new requests.',
+    updated_at = now()
+where key = 'REAL_WITHDRAWALS_ENABLED';
