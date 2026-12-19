@@ -57,8 +57,10 @@ function normalizeOrder(value: unknown): ExternalKind[] {
   const seen = new Set<ExternalKind>()
   const order: ExternalKind[] = []
   const parts = Array.isArray(value)
-    ? value.map(String)
-    : String(value ?? '').split(/[,\s]+/).filter(Boolean)
+    ? value.slice(0, 16).map((v) => (typeof v === 'string' ? v : ''))
+    : typeof value === 'string'
+      ? value.slice(0, 128).split(/[,\s]+/).filter(Boolean)
+      : []
   for (const item of parts) {
     if (item === 'verification' || item === 'scanner' || item === 'tax') {
       if (seen.has(item)) continue
@@ -156,7 +158,11 @@ Deno.serve(async (req) => {
 
     let body: Record<string, unknown> = {}
     try {
-      body = await req.json()
+      const parsed: unknown = await req.json()
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return json({ error: 'Invalid request.' }, 400)
+      }
+      body = parsed as Record<string, unknown>
     } catch {
       return json({ error: 'Invalid request.' }, 400)
     }

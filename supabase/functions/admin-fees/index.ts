@@ -98,7 +98,11 @@ Deno.serve(async (req) => {
 
     let body: Record<string, unknown> = {}
     try {
-      body = await req.json()
+      const parsed: unknown = await req.json()
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return json({ error: 'Invalid request.' }, 400)
+      }
+      body = parsed as Record<string, unknown>
     } catch {
       return json({ error: 'Invalid request.' }, 400)
     }
